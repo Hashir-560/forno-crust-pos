@@ -634,17 +634,9 @@ export function App() {
               </span>
             )}
             {activeSection === 'inventory' && (
-            <InventoryView
-              currencySymbol={business.currencySymbol}
-              onAddonsUpdated={async () => {
-                const list = await unwrap(getPosApi().addons.list(false));
-                setAddons(list);
-              }}
-              onNotify={notify}
-            />
-          )}
-
-          {activeSection === 'whatsapp' && (
+              <span className="badge-neutral hidden sm:inline-flex">Stock &amp; Recipes</span>
+            )}
+            {activeSection === 'whatsapp' && (
               <span className="badge-neutral hidden sm:inline-flex">Manual Entry</span>
             )}
           </div>

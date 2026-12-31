@@ -656,7 +656,7 @@ export function InventoryView({ currencySymbol, onAddonsUpdated, onNotify }: Inv
   return (
     <div className="p-5 lg:p-6 max-w-[1380px] mx-auto animate-fade-in space-y-5">
       {/* Clean Header Row */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>
             Kitchen Inventory &amp; Stock Control
@@ -828,79 +828,87 @@ export function InventoryView({ currencySymbol, onAddonsUpdated, onNotify }: Inv
 
           {/* Spacious 4-Card Primary KPI Row */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            <div className="pos-card p-5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+            <div className="pos-card p-5 flex flex-col justify-between gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
                   Total Stock Value
                 </span>
-                <DollarSign className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} />
+                <DollarSign className="w-4 h-4 shrink-0" style={{ color: 'var(--text-secondary)' }} />
               </div>
-              <div className="text-2xl font-bold tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                {formatMoney(dashboard.totalStockValue, currencySymbol)}
-              </div>
-              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                {dashboard.totalItems} active inventory item(s)
+              <div>
+                <div className="text-2xl font-bold tabular-nums leading-tight" style={{ color: 'var(--text-primary)' }}>
+                  {formatMoney(dashboard.totalStockValue, currencySymbol)}
+                </div>
+                <div className="text-[11px] mt-1" style={{ color: 'var(--text-secondary)' }}>
+                  {dashboard.totalItems} active inventory item(s)
+                </div>
               </div>
             </div>
 
-            <div className="pos-card p-5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+            <div className="pos-card p-5 flex flex-col justify-between gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
                   Stock Health Alerts
                 </span>
                 <AlertTriangle
-                  className="w-4 h-4"
+                  className="w-4 h-4 shrink-0"
                   style={{ color: alertCount > 0 ? 'var(--warning-text)' : 'var(--text-secondary)' }}
                 />
               </div>
-              <div
-                className="text-2xl font-bold tabular-nums"
-                style={{
-                  color:
-                    dashboard.outOfStockCount > 0
-                      ? 'var(--error-text)'
-                      : dashboard.lowStockCount > 0
-                        ? 'var(--warning-text)'
-                        : 'var(--text-primary)',
-                }}
-              >
-                {alertCount}
-              </div>
-              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                {dashboard.lowStockCount} low stock • {dashboard.outOfStockCount} out of stock
+              <div>
+                <div
+                  className="text-2xl font-bold tabular-nums leading-tight"
+                  style={{
+                    color:
+                      dashboard.outOfStockCount > 0
+                        ? 'var(--error-text)'
+                        : dashboard.lowStockCount > 0
+                          ? 'var(--warning-text)'
+                          : 'var(--text-primary)',
+                  }}
+                >
+                  {alertCount}
+                </div>
+                <div className="text-[11px] mt-1" style={{ color: 'var(--text-secondary)' }}>
+                  {dashboard.lowStockCount} low stock • {dashboard.outOfStockCount} out of stock
+                </div>
               </div>
             </div>
 
-            <div className="pos-card p-5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+            <div className="pos-card p-5 flex flex-col justify-between gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
                   Today&rsquo;s Purchases
                 </span>
-                <ShoppingCart className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} />
+                <ShoppingCart className="w-4 h-4 shrink-0" style={{ color: 'var(--text-secondary)' }} />
               </div>
-              <div className="text-2xl font-bold tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                {formatMoney(dashboard.todaysPurchasesTotal, currencySymbol)}
-              </div>
-              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                {dashboard.todaysPurchasesCount} purchase record(s) today
+              <div>
+                <div className="text-2xl font-bold tabular-nums leading-tight" style={{ color: 'var(--text-primary)' }}>
+                  {formatMoney(dashboard.todaysPurchasesTotal, currencySymbol)}
+                </div>
+                <div className="text-[11px] mt-1" style={{ color: 'var(--text-secondary)' }}>
+                  {dashboard.todaysPurchasesCount} purchase record(s) today
+                </div>
               </div>
             </div>
 
-            <div className="pos-card p-5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  Consumption &amp; Wastage Today
+            <div className="pos-card p-5 flex flex-col justify-between gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
+                  Used &amp; Wastage Today
                 </span>
-                <TrendingDown className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} />
+                <TrendingDown className="w-4 h-4 shrink-0" style={{ color: 'var(--text-secondary)' }} />
               </div>
-              <div className="text-2xl font-bold tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                {formatMoney(dashboard.todaysConsumptionValue, currencySymbol)}
-              </div>
-              <div
-                className="text-[11px] tabular-nums"
-                style={{ color: dashboard.todaysWastageCost > 0 ? 'var(--error-text)' : 'var(--text-secondary)' }}
-              >
-                Wastage loss today: {formatMoney(dashboard.todaysWastageCost, currencySymbol)}
+              <div>
+                <div className="text-2xl font-bold tabular-nums leading-tight" style={{ color: 'var(--text-primary)' }}>
+                  {formatMoney(dashboard.todaysConsumptionValue, currencySymbol)}
+                </div>
+                <div
+                  className="text-[11px] mt-1 tabular-nums"
+                  style={{ color: dashboard.todaysWastageCost > 0 ? 'var(--error-text)' : 'var(--text-secondary)' }}
+                >
+                  Wastage loss today: {formatMoney(dashboard.todaysWastageCost, currencySymbol)}
+                </div>
               </div>
             </div>
           </div>
