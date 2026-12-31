@@ -22,6 +22,34 @@ function loadDealItems(dealId: string): DealItem[] {
   }));
 }
 
+function loadDealRecipeSummary(dealId: string) {
+  const db = getDb();
+  const rows = db
+    .prepare(`
+      SELECT ri.inventory_item_id, i.name as item_name, i.base_unit, i.unit_cost,
+             SUM(ri.quantity * di.quantity) as total_qty
+      FROM deal_items di
+      JOIN recipe_ingredients ri ON ri.product_id = di.product_id
+      JOIN inventory_items i ON i.id = ri.inventory_item_id
+      WHERE di.deal_id = ?
+      GROUP BY ri.inventory_item_id, i.name, i.base_unit, i.unit_cost
+      ORDER BY i.name ASC
+    `)
+    .all(dealId);
+
+  return rows.map((r) => {
+    const qty = Math.round(Number(r.total_qty) * 1000) / 1000;
+    const cost = Number(r.unit_cost ?? 0);
+    return {
+      inventoryItemId: String(r.inventory_item_id),
+      inventoryItemName: String(r.item_name),
+      baseUnit: String(r.base_unit),
+      quantity: qty,
+      estimatedCost: roundMoney(qty * cost),
+    };
+  });
+}
+
 function rowToDeal(row: Record<string, unknown>): Deal {
   const id = String(row.id);
   const sellingPrice = roundMoney(Number(row.selling_price));
@@ -41,6 +69,7 @@ function rowToDeal(row: Record<string, unknown>): Deal {
     isAvailable: Number(row.is_available) === 1,
     isArchived: Number(row.is_archived) === 1,
     items: loadDealItems(id),
+    recipeIngredientsSummary: loadDealRecipeSummary(id),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };

@@ -95,6 +95,7 @@ export function SettingsView({
   const [bCurrency, setBCurrency] = useState(business.currencySymbol);
   const [bLogo, setBLogo] = useState<string | null>(business.logoDataUrl);
   const [bHideCost, setBHideCost] = useState(business.cashierHideCost);
+  const [bAllowNeg, setBAllowNeg] = useState(business.allowNegativeStockOverride);
   const [savingBiz, setSavingBiz] = useState(false);
 
   // Account forms
@@ -286,6 +287,7 @@ export function SettingsView({
           currencySymbol: bCurrency,
           logoDataUrl: bLogo,
           cashierHideCost: bHideCost,
+          allowNegativeStockOverride: bAllowNeg,
         })
       );
       onBusinessChange(saved);
@@ -678,6 +680,7 @@ export function SettingsView({
                         <div className="min-w-0">
                           <div className="font-semibold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
                             <span>{pr.displayName}</span>
+                            {pr.isThermalLikely && <span className="badge-success text-[10px]">Recommended</span>}
                             {pr.isUsb && <span className="badge-neutral text-[10px]">USB</span>}
                             {pr.driverInstalled === false && <span className="badge-error text-[10px]">Driver Missing</span>}
                           </div>
@@ -936,6 +939,16 @@ export function SettingsView({
               className="w-4 h-4 rounded accent-neutral-700"
             />
             Hide cost &amp; profit info by default (Cashier Mode)
+          </label>
+
+          <label className="flex items-center gap-2.5 text-sm cursor-pointer" style={{ color: 'var(--text-primary)' }}>
+            <input
+              type="checkbox"
+              checked={bAllowNeg}
+              onChange={(e) => setBAllowNeg(e.target.checked)}
+              className="w-4 h-4 rounded accent-neutral-700"
+            />
+            Allow admin override for insufficient stock (logged in audit movements)
           </label>
 
           <button type="submit" disabled={savingBiz} className="btn-primary text-xs py-2.5 px-4">

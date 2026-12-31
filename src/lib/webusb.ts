@@ -192,7 +192,7 @@ export function buildEscPosReceiptBytes(
   bytes.push(0x1b, 0x61, 0x00); // Left
   bytes.push(...asciiBytes(lr('Order #:', order.orderNumber)));
   bytes.push(...asciiBytes(lr('Date:', new Date(order.createdAt).toLocaleString('en-GB'))));
-  bytes.push(...asciiBytes(lr('Type:', order.orderType.toUpperCase())));
+  bytes.push(...asciiBytes(lr('Type:', order.orderType === 'whatsapp' ? 'WHATSAPP' : 'WALK-IN')));
   if (order.customerName && order.customerName !== 'Counter Customer') {
     bytes.push(...asciiBytes(`Customer: ${order.customerName}\n`));
   }
@@ -208,9 +208,19 @@ export function buildEscPosReceiptBytes(
         lr(`  ${item.quantity} x ${formatCur(item.unitPriceSnapshot, symbol)}`, formatCur(item.lineTotal, symbol))
       )
     );
+    for (const a of item.addons ?? []) {
+      bytes.push(
+        ...asciiBytes(
+          lr(`  + ${a.quantity}x ${a.nameSnapshot}`, formatCur(a.lineTotal, symbol))
+        )
+      );
+    }
   }
   bytes.push(...asciiBytes(`${line}\n`));
   bytes.push(...asciiBytes(lr('Subtotal', formatCur(order.subtotal, symbol))));
+  if (order.addonsTotal > 0) {
+    bytes.push(...asciiBytes(lr('Add-ons', formatCur(order.addonsTotal, symbol))));
+  }
   if (order.discount > 0) {
     bytes.push(...asciiBytes(lr('Discount', `- ${formatCur(order.discount, symbol)}`)));
   }
@@ -257,16 +267,22 @@ export function printReceiptViaBrowserDialog(
       .replace(/"/g, '&quot;');
 
   const rows = order.items
-    .map(
-      (i) => `
+    .map((i) => {
+      const addonRows = (i.addons ?? [])
+        .map(
+          (a) =>
+            `<tr style="font-size:0.88em;color:#222;"><td style="padding:1px 0 1px 8px;">+ ${a.quantity}× ${esc(a.nameSnapshot)}</td><td style="padding:1px 0;text-align:right;white-space:nowrap;">${formatCur(a.lineTotal, symbol)}</td></tr>`
+        )
+        .join('');
+      return `
       <tr>
         <td style="padding:3px 0;vertical-align:top;">
           <div style="font-weight:600;">${esc(i.nameSnapshot)}</div>
           <div style="font-size:0.9em;color:#333;">${i.quantity} × ${formatCur(i.unitPriceSnapshot, symbol)}</div>
         </td>
         <td style="padding:3px 0;text-align:right;vertical-align:top;white-space:nowrap;font-weight:600;">${formatCur(i.lineTotal, symbol)}</td>
-      </tr>`
-    )
+      </tr>${addonRows}`;
+    })
     .join('');
 
   const html = `<!doctype html>
@@ -290,7 +306,7 @@ export function printReceiptViaBrowserDialog(
   <div class="divider"></div>
   <div class="row"><span>Order #:</span><strong>${esc(order.orderNumber)}</strong></div>
   <div class="row"><span>Date:</span><span>${esc(new Date(order.createdAt).toLocaleString('en-GB'))}</span></div>
-  <div class="row"><span>Type:</span><strong>${esc(order.orderType.replace('_', ' ').toUpperCase())}</strong></div>
+  <div class="row"><span>Type:</span><strong>${order.orderType === 'whatsapp' ? 'WHATSAPP' : 'WALK-IN'}</strong></div>
   ${order.customerName && order.customerName !== 'Counter Customer' ? `<div class="divider"></div><div class="row"><span>Customer:</span><strong>${esc(order.customerName)}</strong></div>` : ''}
   ${order.customerPhone ? `<div class="row"><span>Phone:</span><span>${esc(order.customerPhone)}</span></div>` : ''}
   ${order.deliveryAddress ? `<div><strong>Address:</strong> ${esc(order.deliveryAddress)}</div>` : ''}
@@ -298,6 +314,7 @@ export function printReceiptViaBrowserDialog(
   <table>${rows}</table>
   <div class="divider"></div>
   <div class="row"><span>Subtotal</span><span>${formatCur(order.subtotal, symbol)}</span></div>
+  ${order.addonsTotal > 0 ? `<div class="row"><span>Add-ons / Extras</span><span>${formatCur(order.addonsTotal, symbol)}</span></div>` : ''}
   ${order.discount > 0 ? `<div class="row"><span>Discount</span><span>- ${formatCur(order.discount, symbol)}</span></div>` : ''}
   ${order.deliveryCharge > 0 ? `<div class="row"><span>Delivery</span><span>${formatCur(order.deliveryCharge, symbol)}</span></div>` : ''}
   <div class="solid"></div>

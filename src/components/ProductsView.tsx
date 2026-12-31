@@ -10,8 +10,17 @@ import {
   X,
   ImagePlus,
   SlidersHorizontal,
+  FlaskConical,
+  Trash2,
 } from 'lucide-react';
-import type { CategoryRecord, Product, ProductCategory, ProductInput } from '../types';
+import type {
+  CategoryRecord,
+  InventoryItemRecord,
+  Product,
+  ProductCategory,
+  ProductInput,
+  RecipeIngredientLine,
+} from '../types';
 import { formatMoney } from '../lib/format';
 import { getPosApi, unwrap } from '../lib/posApi';
 
@@ -79,6 +88,66 @@ export function ProductsView({
   const [formAvailable, setFormAvailable] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Recipe / Ingredient modal state
+  const [recipeProduct, setRecipeProduct] = useState<Product | null>(null);
+  const [recipeLines, setRecipeLines] = useState<Array<{ inventoryItemId: string; quantity: string }>>([]);
+  const [recipeCostMode, setRecipeCostMode] = useState<'manual' | 'recipe'>('recipe');
+  const [invItems, setInvItems] = useState<InventoryItemRecord[]>([]);
+  const [savingRecipe, setSavingRecipe] = useState(false);
+
+  const openRecipeModal = async (product: Product) => {
+    try {
+      const api = getPosApi();
+      const [existingRecipe, allInv] = await Promise.all([
+        unwrap(api.recipes.get(product.id)),
+        unwrap(api.inventory.listItems({ includeArchived: false })),
+      ]);
+      setInvItems(allInv);
+      setRecipeProduct(product);
+      setRecipeCostMode(product.costMode === 'recipe' ? 'recipe' : 'manual');
+      setRecipeLines(
+        existingRecipe.map((r: RecipeIngredientLine) => ({
+          inventoryItemId: r.inventoryItemId,
+          quantity: String(r.quantity),
+        }))
+      );
+    } catch (err) {
+      onNotify('error', 'Failed to load recipe', err instanceof Error ? err.message : undefined);
+    }
+  };
+
+  const computedRecipeCost = useMemo(() => {
+    return recipeLines.reduce((sum, l) => {
+      const inv = invItems.find((i) => i.id === l.inventoryItemId);
+      return sum + (inv ? (Number(l.quantity) || 0) * inv.unitCost : 0);
+    }, 0);
+  }, [recipeLines, invItems]);
+
+  const handleSaveRecipe = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!recipeProduct) return;
+    try {
+      setSavingRecipe(true);
+      const clean = recipeLines
+        .filter((l) => l.inventoryItemId && Number(l.quantity) > 0)
+        .map((l) => ({ inventoryItemId: l.inventoryItemId, quantity: Number(l.quantity) }));
+      const res = await unwrap(getPosApi().recipes.save(recipeProduct.id, clean, recipeCostMode));
+      await onRefreshProducts();
+      onNotify(
+        'success',
+        `Recipe saved for ${recipeProduct.name}`,
+        recipeCostMode === 'recipe'
+          ? `Auto-cost synced: ${formatMoney(res.recipeCost, currencySymbol)}`
+          : `Recipe cost calculated (${formatMoney(res.recipeCost, currencySymbol)}). Manual cost preserved.`
+      );
+      setRecipeProduct(null);
+    } catch (err) {
+      onNotify('error', 'Failed to save recipe', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingRecipe(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -357,7 +426,11 @@ export function ProductsView({
                       {formatMoney(p.sellingPrice, currencySymbol)}
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                      {formatMoney(p.costPrice, currencySymbol)}
+                      <div>{formatMoney(p.costPrice, currencySymbol)}</div>
+                      <div className="text-[10px]">
+                        {p.costMode === 'recipe' ? 'Recipe Cost' : 'Manual'}
+                        {p.recipeCount ? ` • ${p.recipeCount} ing` : ''}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-right font-medium tabular-nums" style={{ color: 'var(--success-text)' }}>
                       {formatMoney(p.estimatedProfit, currencySymbol)}
@@ -376,6 +449,15 @@ export function ProductsView({
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openRecipeModal(p)}
+                          className="btn-ghost py-1.5 px-2 text-xs"
+                          title="Configure recipe ingredients"
+                        >
+                          <FlaskConical className="w-3.5 h-3.5" />
+                          Recipe
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEditModal(p)}
@@ -507,6 +589,15 @@ export function ProductsView({
                         >
                           <Plus className="w-3.5 h-3.5" />
                           {p.isAvailable ? 'Add to Order' : 'Unavailable'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openRecipeModal(p)}
+                          className="btn-secondary p-2"
+                          title="Configure recipe ingredients"
+                          aria-label="Configure recipe ingredients"
+                        >
+                          <FlaskConical className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
@@ -676,7 +767,7 @@ export function ProductsView({
                   onChange={(e) => setFormAvailable(e.target.checked)}
                   className="w-4 h-4 rounded accent-neutral-700"
                 />
-                Available for ordering (manual toggle — no stock tracking)
+                Available for ordering (manual toggle)
               </label>
 
               {formError && (
@@ -701,6 +792,154 @@ export function ProductsView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Recipe / Ingredient Configuration Modal */}
+      {recipeProduct && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'rgba(0,0,0,0.58)' }}
+        >
+          <div className="pos-card w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 animate-dialog-in">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Recipe &amp; Ingredients: {recipeProduct.name}
+                </h2>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  Map real inventory items in base units (g, ml, pcs). Stock is reserved when ordered and deducted when printed.
+                </p>
+              </div>
+              <button type="button" onClick={() => setRecipeProduct(null)} className="btn-ghost p-1.5">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {invItems.length === 0 ? (
+              <div className="p-6 text-center rounded-xl border border-dashed text-xs" style={{ borderColor: 'var(--border-color)', color: 'var(--text-secondary)' }}>
+                No inventory items exist yet. Go to <strong>Inventory → Stock Items</strong> to add ingredients (e.g. Chicken, Cheese, Ketchup, Burger Bun) first.
+              </div>
+            ) : (
+              <form onSubmit={handleSaveRecipe} className="space-y-4">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold">Ingredients per 1 unit</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRecipeLines((prev) => [
+                          ...prev,
+                          { inventoryItemId: invItems[0].id, quantity: '10' },
+                        ])
+                      }
+                      className="btn-secondary py-1 px-2.5 text-xs"
+                    >
+                      <Plus className="w-3 h-3" />
+                      Add Ingredient
+                    </button>
+                  </div>
+
+                  {recipeLines.length === 0 && (
+                    <div className="text-xs p-3 rounded-lg border border-dashed text-center" style={{ borderColor: 'var(--border-color)', color: 'var(--text-secondary)' }}>
+                      No ingredients configured yet. Click &ldquo;Add Ingredient&rdquo;.
+                    </div>
+                  )}
+
+                  {recipeLines.map((line, idx) => {
+                    const inv = invItems.find((i) => i.id === line.inventoryItemId);
+                    const lineCost = inv ? (Number(line.quantity) || 0) * inv.unitCost : 0;
+                    return (
+                      <div key={idx} className="flex items-center gap-2">
+                        <select
+                          className="pos-input text-xs flex-1"
+                          value={line.inventoryItemId}
+                          onChange={(e) => {
+                            const next = [...recipeLines];
+                            next[idx] = { ...next[idx], inventoryItemId: e.target.value };
+                            setRecipeLines(next);
+                          }}
+                        >
+                          {invItems.map((it) => (
+                            <option key={it.id} value={it.id}>
+                              {it.name} ({it.baseUnit}) — {currencySymbol} {it.unitCost.toFixed(2)}/{it.baseUnit}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0.001"
+                          className="pos-input text-xs w-24 tabular-nums"
+                          placeholder={inv?.baseUnit || 'qty'}
+                          value={line.quantity}
+                          onChange={(e) => {
+                            const next = [...recipeLines];
+                            next[idx] = { ...next[idx], quantity: e.target.value };
+                            setRecipeLines(next);
+                          }}
+                          required
+                        />
+                        <span className="text-[11px] font-mono-num w-16 text-right shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                          {formatMoney(lineCost, currencySymbol)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setRecipeLines((p) => p.filter((_, i) => i !== idx))}
+                          className="btn-ghost p-1.5"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Costing Mode Toggle */}
+                <div className="p-3.5 rounded-xl border space-y-2.5 text-xs" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-color)' }}>
+                  <div className="flex justify-between tabular-nums">
+                    <span style={{ color: 'var(--text-secondary)' }}>Calculated Recipe Cost</span>
+                    <span className="font-bold">{formatMoney(computedRecipeCost, currencySymbol)}</span>
+                  </div>
+                  <div className="flex justify-between tabular-nums">
+                    <span style={{ color: 'var(--text-secondary)' }}>Selling Price</span>
+                    <span className="font-semibold">{formatMoney(recipeProduct.sellingPrice, currencySymbol)}</span>
+                  </div>
+                  <div className="flex justify-between tabular-nums">
+                    <span style={{ color: 'var(--text-secondary)' }}>Est. Gross Profit (from recipe)</span>
+                    <span className="font-semibold" style={{ color: recipeProduct.sellingPrice - computedRecipeCost >= 0 ? 'var(--success-text)' : 'var(--error-text)' }}>
+                      {formatMoney(recipeProduct.sellingPrice - computedRecipeCost, currencySymbol)}
+                    </span>
+                  </div>
+                  <div className="pt-2 border-t grid grid-cols-2 gap-2" style={{ borderColor: 'var(--border-color)' }}>
+                    <button
+                      type="button"
+                      onClick={() => setRecipeCostMode('recipe')}
+                      className={recipeCostMode === 'recipe' ? 'btn-primary py-1.5 text-xs' : 'btn-secondary py-1.5 text-xs'}
+                    >
+                      Use Recipe Cost (Auto)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRecipeCostMode('manual')}
+                      className={recipeCostMode === 'manual' ? 'btn-primary py-1.5 text-xs' : 'btn-secondary py-1.5 text-xs'}
+                    >
+                      Keep Manual Cost ({formatMoney(recipeProduct.costPrice, currencySymbol)})
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setRecipeProduct(null)} className="btn-secondary">
+                    Cancel
+                  </button>
+                  <button type="submit" disabled={savingRecipe} className="btn-primary">
+                    {savingRecipe ? 'Saving...' : 'Save Recipe'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

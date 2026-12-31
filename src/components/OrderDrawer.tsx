@@ -1,6 +1,25 @@
-import { Minus, Plus, Trash2, Printer, CheckCircle2, X, AlertTriangle, Loader2, RotateCcw } from 'lucide-react';
-import type { OrderRecord, OrderType } from '../types';
+import { useState } from 'react';
+import {
+  Minus,
+  Plus,
+  Trash2,
+  Printer,
+  CheckCircle2,
+  X,
+  AlertTriangle,
+  Loader2,
+  RotateCcw,
+  Sparkles,
+} from 'lucide-react';
+import type { AddonRecord, OrderRecord, OrderType, StockShortageItem } from '../types';
 import { formatMoney, printStatusMeta } from '../lib/format';
+
+export interface CartAddonItem {
+  addonId: string;
+  name: string;
+  unitPrice: number;
+  quantity: number;
+}
 
 export interface CartItem {
   key: string; // `${itemType}:${itemId}`
@@ -10,6 +29,7 @@ export interface CartItem {
   imagePath: string;
   unitPrice: number;
   quantity: number;
+  addons: CartAddonItem[];
 }
 
 interface OrderDrawerProps {
@@ -19,6 +39,13 @@ interface OrderDrawerProps {
   orderType: OrderType;
   onOrderTypeChange: (type: OrderType) => void;
   cart: CartItem[];
+  availableAddons: AddonRecord[];
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+  onCustomerNameChange: (val: string) => void;
+  onCustomerPhoneChange: (val: string) => void;
+  onDeliveryAddressChange: (val: string) => void;
   discount: number;
   deliveryCharge: number;
   notes: string;
@@ -26,9 +53,13 @@ interface OrderDrawerProps {
   onDeliveryChargeChange: (val: number) => void;
   onNotesChange: (val: string) => void;
   onUpdateQty: (key: string, delta: number) => void;
+  onUpdateItemAddon: (itemKey: string, addon: AddonRecord, delta: number) => void;
   onRemoveItem: (key: string) => void;
   onClearCart: () => void;
   activeSavedOrder: OrderRecord | null;
+  stockShortages: StockShortageItem[];
+  allowNegativeOverride: boolean;
+  onOverridePlaceOrder: () => void;
   currencySymbol: string;
   busyAction: 'none' | 'place' | 'print' | 'retry';
   onPlaceOrder: () => void;
@@ -44,6 +75,13 @@ export function OrderDrawer({
   orderType,
   onOrderTypeChange,
   cart,
+  availableAddons,
+  customerName,
+  customerPhone,
+  deliveryAddress,
+  onCustomerNameChange,
+  onCustomerPhoneChange,
+  onDeliveryAddressChange,
   discount,
   deliveryCharge,
   notes,
@@ -51,9 +89,13 @@ export function OrderDrawer({
   onDeliveryChargeChange,
   onNotesChange,
   onUpdateQty,
+  onUpdateItemAddon,
   onRemoveItem,
   onClearCart,
   activeSavedOrder,
+  stockShortages,
+  allowNegativeOverride,
+  onOverridePlaceOrder,
   currencySymbol,
   busyAction,
   onPlaceOrder,
@@ -61,16 +103,27 @@ export function OrderDrawer({
   onRetryPrint,
   onStartNewOrder,
 }: OrderDrawerProps) {
+  const [expandedAddonKey, setExpandedAddonKey] = useState<string | null>(null);
+
   if (!open) return null;
 
-  const subtotal = activeSavedOrder
+  const activeAddons = availableAddons.filter((a) => !a.isArchived && a.isAvailable);
+
+  const itemsSubtotal = activeSavedOrder
     ? activeSavedOrder.subtotal
     : cart.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
+  const addonsSubtotal = activeSavedOrder
+    ? activeSavedOrder.addonsTotal
+    : cart.reduce(
+        (sum, i) =>
+          sum + (i.addons ?? []).reduce((aSum, a) => aSum + a.unitPrice * a.quantity, 0),
+        0
+      );
   const effectiveDiscount = activeSavedOrder ? activeSavedOrder.discount : Math.max(0, discount);
   const effectiveDelivery = activeSavedOrder
     ? activeSavedOrder.deliveryCharge
     : Math.max(0, deliveryCharge);
-  const total = Math.max(0, subtotal - effectiveDiscount + effectiveDelivery);
+  const total = Math.max(0, itemsSubtotal + addonsSubtotal - effectiveDiscount + effectiveDelivery);
 
   const badge = activeSavedOrder
     ? printStatusMeta(activeSavedOrder.printStatus)
@@ -80,7 +133,7 @@ export function OrderDrawer({
 
   return (
     <aside
-      className="h-full w-full sm:w-[360px] lg:w-[395px] shrink-0 border-l flex flex-col animate-drawer-in z-20"
+      className="h-full w-full sm:w-[370px] lg:w-[405px] shrink-0 border-l flex flex-col animate-drawer-in z-20"
       style={{
         backgroundColor: 'var(--bg-sidebar)',
         borderColor: 'var(--border-color)',
@@ -113,17 +166,16 @@ export function OrderDrawer({
         </button>
       </div>
 
-      {/* Order Type Selector (when drafting) */}
+      {/* Strictly TWO primary order types: Walk-in & WhatsApp */}
       {!activeSavedOrder && (
         <div
-          className="px-4 py-2.5 border-b grid grid-cols-3 gap-1.5 shrink-0"
+          className="px-4 py-2.5 border-b grid grid-cols-2 gap-1.5 shrink-0"
           style={{ borderColor: 'var(--border-color)' }}
         >
           {(
             [
               { id: 'walk_in', label: 'Walk-in' },
               { id: 'whatsapp', label: 'WhatsApp' },
-              { id: 'delivery', label: 'Delivery' },
             ] as const
           ).map((t) => (
             <button
@@ -139,6 +191,37 @@ export function OrderDrawer({
               {t.label}
             </button>
           ))}
+        </div>
+      )}
+
+      {/* Insufficient Stock Alert */}
+      {stockShortages.length > 0 && !activeSavedOrder && (
+        <div
+          className="mx-4 mt-3 px-3 py-2.5 rounded-lg border text-xs space-y-1.5 shrink-0"
+          style={{
+            backgroundColor: 'var(--error-bg)',
+            borderColor: 'var(--error-border)',
+            color: 'var(--error-text)',
+          }}
+        >
+          <div className="font-semibold flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            Insufficient Stock
+          </div>
+          {stockShortages.map((s) => (
+            <div key={s.inventoryItemId} className="text-[11px] font-mono-num">
+              • {s.name}: Need {s.requiredQty} {s.baseUnit}, Avail {s.availableQty} {s.baseUnit} (Short {s.shortageQty} {s.baseUnit})
+            </div>
+          ))}
+          {allowNegativeOverride && (
+            <button
+              type="button"
+              onClick={onOverridePlaceOrder}
+              className="btn-secondary py-1 px-2.5 text-[11px] mt-1"
+            >
+              Admin Override &amp; Place Order
+            </button>
+          )}
         </div>
       )}
 
@@ -174,15 +257,20 @@ export function OrderDrawer({
           )}
           <div>
             {activeSavedOrder.printStatus === 'printed' && (
-              <span>Order saved &amp; print job submitted to Windows spooler.</span>
+              <span>
+                Order completed &amp; print submitted.
+                {activeSavedOrder.inventoryDeductionStatus === 'deducted' && ' Recipe & add-on stock deducted.'}
+              </span>
             )}
             {activeSavedOrder.printStatus === 'awaiting_print' && (
-              <span>Order placed and saved locally. Click <strong>Print Order</strong> to submit receipt.</span>
+              <span>
+                Order saved as <strong>Unconfirmed</strong>.
+                {activeSavedOrder.inventoryDeductionStatus === 'reserved' && ' Required stock is reserved.'}
+              </span>
             )}
             {activeSavedOrder.printStatus === 'failed' && (
               <span>
-                <strong>Print Failed.</strong> Order is preserved and NOT marked as completed.{' '}
-                {activeSavedOrder.lastPrintError || ''}
+                <strong>Print Failed.</strong> Order &amp; stock reservation preserved. {activeSavedOrder.lastPrintError || ''}
               </span>
             )}
           </div>
@@ -195,26 +283,38 @@ export function OrderDrawer({
           activeSavedOrder.items.map((item) => (
             <div
               key={item.id}
-              className="flex items-center gap-3 p-2.5 rounded-xl border"
+              className="p-2.5 rounded-xl border space-y-1.5"
               style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-color)' }}
             >
-              <img
-                src={item.imageSnapshot || './images/cat-pizza.png'}
-                alt={item.nameSnapshot}
-                className="w-11 h-11 rounded-lg object-cover shrink-0 border"
-                style={{ borderColor: 'var(--border-color)' }}
-              />
-              <div className="flex-1 min-w-0">
-                <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                  {item.nameSnapshot}
+              <div className="flex items-center gap-3">
+                <img
+                  src={item.imageSnapshot || './images/cat-pizza.png'}
+                  alt={item.nameSnapshot}
+                  className="w-11 h-11 rounded-lg object-cover shrink-0 border"
+                  style={{ borderColor: 'var(--border-color)' }}
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                    {item.nameSnapshot}
+                  </div>
+                  <div className="text-[11px] tabular-nums mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                    {item.quantity} × {formatMoney(item.unitPriceSnapshot, currencySymbol)}
+                  </div>
                 </div>
-                <div className="text-[11px] tabular-nums mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {item.quantity} × {formatMoney(item.unitPriceSnapshot, currencySymbol)}
+                <div className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                  {formatMoney(item.lineTotal, currencySymbol)}
                 </div>
               </div>
-              <div className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                {formatMoney(item.lineTotal, currencySymbol)}
-              </div>
+              {item.addons?.length > 0 && (
+                <div className="pl-14 space-y-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  {item.addons.map((a) => (
+                    <div key={a.id} className="flex justify-between tabular-nums">
+                      <span>+ {a.quantity}× {a.nameSnapshot}</span>
+                      <span>{formatMoney(a.lineTotal, currencySymbol)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           ))
         ) : cart.length === 0 ? (
@@ -223,68 +323,167 @@ export function OrderDrawer({
               No items selected
             </p>
             <p className="text-xs mt-1 max-w-[220px]" style={{ color: 'var(--text-secondary)' }}>
-              Select any product or deal from the catalogue to start building an order.
+              Add products or deals from the menu to build an order.
             </p>
           </div>
         ) : (
           <>
-            {cart.map((item) => (
-              <div
-                key={item.key}
-                className="flex items-center gap-3 p-2.5 rounded-xl border"
-                style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-color)' }}
-              >
-                <img
-                  src={item.imagePath || './images/cat-pizza.png'}
-                  alt={item.name}
-                  className="w-11 h-11 rounded-lg object-cover shrink-0 border"
-                  style={{ borderColor: 'var(--border-color)' }}
-                />
-                <div className="flex-1 min-w-0">
-                  <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                    {item.name}
+            {cart.map((item) => {
+              const isOpen = expandedAddonKey === item.key;
+              return (
+                <div
+                  key={item.key}
+                  className="p-2.5 rounded-xl border space-y-2"
+                  style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-color)' }}
+                >
+                  <div className="flex items-center gap-3">
+                    <img
+                      src={item.imagePath || './images/cat-pizza.png'}
+                      alt={item.name}
+                      className="w-11 h-11 rounded-lg object-cover shrink-0 border"
+                      style={{ borderColor: 'var(--border-color)' }}
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                        {item.name}
+                      </div>
+                      <div className="text-[11px] tabular-nums mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                        {formatMoney(item.unitPrice, currencySymbol)} each
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateQty(item.key, -1)}
+                        className="w-6 h-6 rounded-md border flex items-center justify-center cursor-pointer hover:opacity-80"
+                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-color)' }}
+                        aria-label="Decrease quantity"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <span className="w-6 text-center text-xs font-semibold tabular-nums">
+                        {item.quantity}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateQty(item.key, 1)}
+                        className="w-6 h-6 rounded-md border flex items-center justify-center cursor-pointer hover:opacity-80"
+                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-color)' }}
+                        aria-label="Increase quantity"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveItem(item.key)}
+                        className="p-1 ml-0.5 rounded hover:opacity-80 cursor-pointer"
+                        style={{ color: 'var(--text-secondary)' }}
+                        aria-label="Remove item"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="text-[11px] tabular-nums mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                    {formatMoney(item.unitPrice, currencySymbol)} each
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onUpdateQty(item.key, -1)}
-                    className="w-6 h-6 rounded-md border flex items-center justify-center cursor-pointer hover:opacity-80"
-                    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-color)' }}
-                    aria-label="Decrease quantity"
-                  >
-                    <Minus className="w-3 h-3" />
-                  </button>
-                  <span className="w-6 text-center text-xs font-semibold tabular-nums">
-                    {item.quantity}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateQty(item.key, 1)}
-                    className="w-6 h-6 rounded-md border flex items-center justify-center cursor-pointer hover:opacity-80"
-                    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-color)' }}
-                    aria-label="Increase quantity"
-                  >
-                    <Plus className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onRemoveItem(item.key)}
-                    className="p-1 ml-0.5 rounded hover:opacity-80 cursor-pointer"
-                    style={{ color: 'var(--text-secondary)' }}
-                    aria-label="Remove item"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
 
-            {/* Notes, Discount, Delivery */}
-            <div className="pt-2 space-y-2.5">
+                  {/* Selected Add-ons summary */}
+                  {item.addons?.length > 0 && (
+                    <div className="pl-2 space-y-1 border-l-2" style={{ borderColor: 'var(--border-strong)' }}>
+                      {item.addons.map((a) => (
+                        <div key={a.addonId} className="flex items-center justify-between text-[11px] tabular-nums">
+                          <span style={{ color: 'var(--text-primary)' }}>
+                            + {a.quantity}× {a.name} ({formatMoney(a.unitPrice * a.quantity, currencySymbol)})
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const found = activeAddons.find((x) => x.id === a.addonId);
+                                if (found) onUpdateItemAddon(item.key, found, -1);
+                              }}
+                              className="px-1.5 rounded border cursor-pointer"
+                              style={{ borderColor: 'var(--border-color)' }}
+                            >
+                              -
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const found = activeAddons.find((x) => x.id === a.addonId);
+                                if (found) onUpdateItemAddon(item.key, found, 1);
+                              }}
+                              className="px-1.5 rounded border cursor-pointer"
+                              style={{ borderColor: 'var(--border-color)' }}
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Add-ons / Extra Toppings toggle */}
+                  {activeAddons.length > 0 && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedAddonKey(isOpen ? null : item.key)}
+                        className="text-[11px] font-medium flex items-center gap-1 cursor-pointer hover:opacity-80"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        {isOpen ? 'Hide Add-ons / Extras' : '+ Add Extra Toppings / Add-ons'}
+                      </button>
+                      {isOpen && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {activeAddons.map((addon) => (
+                            <button
+                              key={addon.id}
+                              type="button"
+                              onClick={() => onUpdateItemAddon(item.key, addon, 1)}
+                              className="btn-secondary py-1 px-2 text-[11px]"
+                            >
+                              + {addon.name} ({formatMoney(addon.sellingPrice, currencySymbol)})
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Optional Customer Details when WhatsApp or Walk-in */}
+            <div className="pt-2 space-y-2 border-t" style={{ borderColor: 'var(--border-color)' }}>
+              {orderType === 'whatsapp' && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      className="pos-input py-1.5 text-xs"
+                      placeholder="Customer Name *"
+                      value={customerName}
+                      onChange={(e) => onCustomerNameChange(e.target.value)}
+                    />
+                    <input
+                      type="tel"
+                      className="pos-input py-1.5 text-xs font-mono-num"
+                      placeholder="Phone *"
+                      value={customerPhone}
+                      onChange={(e) => onCustomerPhoneChange(e.target.value)}
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    className="pos-input py-1.5 text-xs"
+                    placeholder="Delivery address (optional)"
+                    value={deliveryAddress}
+                    onChange={(e) => onDeliveryAddressChange(e.target.value)}
+                  />
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
@@ -301,7 +500,7 @@ export function OrderDrawer({
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
-                    Delivery ({currencySymbol})
+                    Delivery Charge ({currencySymbol})
                   </label>
                   <input
                     type="number"
@@ -330,16 +529,22 @@ export function OrderDrawer({
         )}
       </div>
 
-      {/* Footer Totals & Actions — Always visible */}
+      {/* Footer Totals & Actions */}
       <div
         className="p-4 border-t space-y-3 shrink-0"
         style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-card)' }}
       >
-        <div className="space-y-1.5 text-xs tabular-nums">
+        <div className="space-y-1 text-xs tabular-nums">
           <div className="flex justify-between" style={{ color: 'var(--text-secondary)' }}>
-            <span>Subtotal</span>
-            <span>{formatMoney(subtotal, currencySymbol)}</span>
+            <span>Items Subtotal</span>
+            <span>{formatMoney(itemsSubtotal, currencySymbol)}</span>
           </div>
+          {addonsSubtotal > 0 && (
+            <div className="flex justify-between" style={{ color: 'var(--text-secondary)' }}>
+              <span>Add-ons / Extras</span>
+              <span>{formatMoney(addonsSubtotal, currencySymbol)}</span>
+            </div>
+          )}
           <div className="flex justify-between" style={{ color: 'var(--text-secondary)' }}>
             <span>Discount</span>
             <span>- {formatMoney(effectiveDiscount, currencySymbol)}</span>

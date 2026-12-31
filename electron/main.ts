@@ -6,21 +6,30 @@ import * as categoryService from './services/categoryService';
 import * as productService from './services/productService';
 import * as dealService from './services/dealService';
 import * as orderService from './services/orderService';
+import * as inventoryService from './services/inventoryService';
 import * as printerService from './services/printerService';
 import * as reportService from './services/reportService';
 import * as pdfService from './services/pdfService';
 import * as backupService from './services/backupService';
 import * as settingsService from './services/settingsService';
 import type {
+  AddonInput,
   ApiResult,
   BusinessSettings,
   CategoryInput,
   CreateOrderInput,
+  CreatePurchaseInput,
+  CreateWastageInput,
   DealInput,
+  InventoryItemInput,
   OrderFilter,
   PrinterSettings,
   ProductCategory,
   ProductInput,
+  PurchaseFilter,
+  StockAdjustmentInput,
+  StockMovementFilter,
+  SupplierInput,
   ThemeMode,
 } from './shared/types';
 
@@ -32,6 +41,9 @@ function wrap<T>(fn: () => T | Promise<T>): Promise<ApiResult<T>> {
     .then(fn)
     .then((data) => ({ ok: true, data }))
     .catch((err: unknown) => {
+      if (err instanceof orderService.InsufficientStockError) {
+        return { ok: false, error: err.message, shortages: err.shortages };
+      }
       const message = err instanceof Error ? err.message : 'An unexpected error occurred.';
       return { ok: false, error: message };
     });
@@ -192,7 +204,13 @@ function registerIpcHandlers(): void {
   ipcMain.handle('orders:create', (_e, input: CreateOrderInput) =>
     wrap(() => {
       const user = authService.requireAuth();
-      return orderService.createOrder(input, user.id);
+      return orderService.createOrder(input, user.id, user.name);
+    })
+  );
+  ipcMain.handle('orders:cancel', (_e, orderId: string, reason: string) =>
+    wrap(() => {
+      const user = authService.requireAuth();
+      return orderService.cancelOrder(orderId, reason, user.name);
     })
   );
   ipcMain.handle('orders:get', (_e, orderId: string) =>
@@ -212,8 +230,172 @@ function registerIpcHandlers(): void {
   ipcMain.handle('orders:summary', (_e, filter: OrderFilter) =>
     wrap(() => {
       authService.requireAuth();
+      const bounds = orderService.resolveDateBounds(filter);
       const orders = orderService.listOrders(filter);
-      return orderService.computeOrderSummary(orders);
+      const wastageList = inventoryService.listWastageRecords(
+        bounds.startIso ? bounds.startDateInput : undefined,
+        bounds.endIso ? bounds.endDateInput : undefined
+      );
+      let wLoss = 0;
+      let oLoss = 0;
+      for (const w of wastageList) {
+        if (w.reason === 'other') oLoss += w.estimatedLossCost;
+        else wLoss += w.estimatedLossCost;
+      }
+      return orderService.computeOrderSummary(orders, wLoss, oLoss);
+    })
+  );
+
+  // Inventory, Suppliers, Purchases, Wastage & Movements
+  ipcMain.handle('inventory:dashboard', () =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.getInventoryDashboard();
+    })
+  );
+  ipcMain.handle('inventory:listCategories', () =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.listInventoryCategories();
+    })
+  );
+  ipcMain.handle('inventory:createCategory', (_e, name: string, description?: string) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.createInventoryCategory(name, description);
+    })
+  );
+  ipcMain.handle('inventory:listSuppliers', (_e, includeArchived?: boolean) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.listSuppliers(includeArchived);
+    })
+  );
+  ipcMain.handle('inventory:createSupplier', (_e, input: SupplierInput) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.createSupplier(input);
+    })
+  );
+  ipcMain.handle('inventory:updateSupplier', (_e, input: SupplierInput) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.updateSupplier(input);
+    })
+  );
+  ipcMain.handle('inventory:setSupplierArchived', (_e, id: string, archived: boolean) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.setSupplierArchived(id, archived);
+    })
+  );
+  ipcMain.handle(
+    'inventory:listItems',
+    (_e, opts?: { includeArchived?: boolean; categoryId?: string; search?: string }) =>
+      wrap(() => {
+        authService.requireAuth();
+        return inventoryService.listInventoryItems(opts);
+      })
+  );
+  ipcMain.handle('inventory:createItem', (_e, input: InventoryItemInput) =>
+    wrap(() => {
+      const user = authService.requireAuth();
+      return inventoryService.createInventoryItem(input, user.name);
+    })
+  );
+  ipcMain.handle('inventory:updateItem', (_e, input: InventoryItemInput) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.updateInventoryItem(input);
+    })
+  );
+  ipcMain.handle('inventory:setItemArchived', (_e, id: string, archived: boolean) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.setInventoryItemArchived(id, archived);
+    })
+  );
+  ipcMain.handle('inventory:createPurchase', (_e, input: CreatePurchaseInput) =>
+    wrap(() => {
+      const user = authService.requireAuth();
+      return inventoryService.createPurchase(input, user.name);
+    })
+  );
+  ipcMain.handle('inventory:listPurchases', (_e, filter?: PurchaseFilter) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.listPurchases(filter);
+    })
+  );
+  ipcMain.handle('inventory:adjustStock', (_e, input: StockAdjustmentInput) =>
+    wrap(() => {
+      const user = authService.requireAuth();
+      return inventoryService.adjustStock(input, user.name);
+    })
+  );
+  ipcMain.handle('inventory:createWastage', (_e, input: CreateWastageInput) =>
+    wrap(() => {
+      const user = authService.requireAuth();
+      return inventoryService.createWastageRecord(input, user.name);
+    })
+  );
+  ipcMain.handle('inventory:listWastage', (_e, startDate?: string, endDate?: string) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.listWastageRecords(startDate, endDate);
+    })
+  );
+  ipcMain.handle('inventory:listMovements', (_e, filter?: StockMovementFilter) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.listStockMovements(filter);
+    })
+  );
+
+  // Recipes
+  ipcMain.handle('recipes:get', (_e, productId: string) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.getProductRecipe(productId);
+    })
+  );
+  ipcMain.handle(
+    'recipes:save',
+    (
+      _e,
+      productId: string,
+      ingredients: Array<{ inventoryItemId: string; quantity: number }>,
+      costMode: 'manual' | 'recipe'
+    ) =>
+      wrap(() => {
+        authService.requireAuth();
+        return inventoryService.saveProductRecipe(productId, ingredients, costMode);
+      })
+  );
+
+  // Add-ons
+  ipcMain.handle('addons:list', (_e, includeArchived?: boolean) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.listAddons(includeArchived);
+    })
+  );
+  ipcMain.handle('addons:create', (_e, input: AddonInput) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.createAddon(input);
+    })
+  );
+  ipcMain.handle('addons:update', (_e, input: AddonInput) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.updateAddon(input);
+    })
+  );
+  ipcMain.handle('addons:setArchived', (_e, id: string, archived: boolean) =>
+    wrap(() => {
+      authService.requireAuth();
+      return inventoryService.setAddonArchived(id, archived);
     })
   );
 

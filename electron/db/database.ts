@@ -8,7 +8,7 @@ let dataDirPath = '';
 let dbFilePath = '';
 let backupDirPath = '';
 
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 4;
 
 export function getDataPaths(): {
   dataDirectory: string;
@@ -368,6 +368,319 @@ function runMigrations(db: DatabaseSync): void {
     } catch (err) {
       db.exec('ROLLBACK;');
       throw err;
+    }
+  }
+
+  if (!applied.has(3)) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const addColumnIfMissing = (table: string, col: string, definition: string) => {
+        const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+        if (!cols.some((c) => String(c.name) === col)) {
+          db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${definition};`);
+        }
+      };
+
+      // Extend existing tables safely without wiping data
+      addColumnIfMissing('business_settings', 'allow_negative_stock_override', 'INTEGER NOT NULL DEFAULT 0');
+      addColumnIfMissing('products', 'cost_mode', "TEXT NOT NULL DEFAULT 'manual'");
+      addColumnIfMissing('products', 'recipe_cost', 'REAL NOT NULL DEFAULT 0');
+      addColumnIfMissing('orders', 'addons_total', 'REAL NOT NULL DEFAULT 0');
+      addColumnIfMissing('orders', 'inventory_deduction_status', "TEXT NOT NULL DEFAULT 'none'");
+
+      // Normalize any legacy 'delivery' order_type rows into 'whatsapp'
+      db.prepare("UPDATE orders SET order_type = 'whatsapp' WHERE order_type = 'delivery'").run();
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS inventory_categories (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          description TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS suppliers (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          phone TEXT NOT NULL DEFAULT '',
+          email TEXT NOT NULL DEFAULT '',
+          address TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          is_active INTEGER NOT NULL DEFAULT 1,
+          is_archived INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS inventory_items (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          category_id TEXT,
+          sku TEXT NOT NULL DEFAULT '',
+          image_path TEXT NOT NULL DEFAULT '',
+          purchase_unit TEXT NOT NULL DEFAULT 'pkt',
+          base_unit TEXT NOT NULL DEFAULT 'g',
+          conversion_qty REAL NOT NULL DEFAULT 1 CHECK (conversion_qty > 0),
+          current_qty REAL NOT NULL DEFAULT 0,
+          reserved_qty REAL NOT NULL DEFAULT 0,
+          opening_qty REAL NOT NULL DEFAULT 0,
+          reorder_level REAL NOT NULL DEFAULT 0,
+          unit_cost REAL NOT NULL DEFAULT 0 CHECK (unit_cost >= 0),
+          supplier_id TEXT,
+          description TEXT NOT NULL DEFAULT '',
+          is_available INTEGER NOT NULL DEFAULT 1,
+          is_archived INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (category_id) REFERENCES inventory_categories(id) ON DELETE SET NULL,
+          FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_inv_items_archived ON inventory_items(is_archived);
+        CREATE INDEX IF NOT EXISTS idx_inv_items_category ON inventory_items(category_id);
+
+        CREATE TABLE IF NOT EXISTS purchases (
+          id TEXT PRIMARY KEY,
+          purchase_number TEXT NOT NULL UNIQUE,
+          supplier_id TEXT,
+          supplier_name TEXT NOT NULL,
+          supplier_phone TEXT NOT NULL DEFAULT '',
+          purchase_date TEXT NOT NULL,
+          invoice_number TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          total_amount REAL NOT NULL DEFAULT 0,
+          created_by_user_name TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_purchases_date ON purchases(purchase_date);
+
+        CREATE TABLE IF NOT EXISTS purchase_items (
+          id TEXT PRIMARY KEY,
+          purchase_id TEXT NOT NULL,
+          inventory_item_id TEXT NOT NULL,
+          item_name_snapshot TEXT NOT NULL,
+          purchase_unit TEXT NOT NULL,
+          base_unit TEXT NOT NULL,
+          quantity_purchased REAL NOT NULL CHECK (quantity_purchased > 0),
+          conversion_qty_used REAL NOT NULL CHECK (conversion_qty_used > 0),
+          added_base_qty REAL NOT NULL CHECK (added_base_qty > 0),
+          unit_purchase_price REAL NOT NULL CHECK (unit_purchase_price >= 0),
+          line_total REAL NOT NULL CHECK (line_total >= 0),
+          FOREIGN KEY (purchase_id) REFERENCES purchases(id) ON DELETE CASCADE,
+          FOREIGN KEY (inventory_item_id) REFERENCES inventory_items(id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE IF NOT EXISTS recipe_ingredients (
+          id TEXT PRIMARY KEY,
+          product_id TEXT NOT NULL,
+          inventory_item_id TEXT NOT NULL,
+          quantity REAL NOT NULL CHECK (quantity > 0),
+          UNIQUE (product_id, inventory_item_id),
+          FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+          FOREIGN KEY (inventory_item_id) REFERENCES inventory_items(id) ON DELETE RESTRICT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_recipe_product ON recipe_ingredients(product_id);
+
+        CREATE TABLE IF NOT EXISTS addons (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          image_path TEXT NOT NULL DEFAULT '',
+          selling_price REAL NOT NULL CHECK (selling_price >= 0),
+          description TEXT NOT NULL DEFAULT '',
+          is_available INTEGER NOT NULL DEFAULT 1,
+          is_archived INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS addon_ingredients (
+          id TEXT PRIMARY KEY,
+          addon_id TEXT NOT NULL,
+          inventory_item_id TEXT NOT NULL,
+          quantity REAL NOT NULL CHECK (quantity > 0),
+          UNIQUE (addon_id, inventory_item_id),
+          FOREIGN KEY (addon_id) REFERENCES addons(id) ON DELETE CASCADE,
+          FOREIGN KEY (inventory_item_id) REFERENCES inventory_items(id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE IF NOT EXISTS order_addons (
+          id TEXT PRIMARY KEY,
+          order_item_id TEXT NOT NULL,
+          addon_id TEXT NOT NULL,
+          name_snapshot TEXT NOT NULL,
+          unit_price_snapshot REAL NOT NULL,
+          unit_cost_snapshot REAL NOT NULL,
+          quantity INTEGER NOT NULL CHECK (quantity > 0),
+          line_total REAL NOT NULL,
+          line_cost REAL NOT NULL,
+          FOREIGN KEY (order_item_id) REFERENCES order_items(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_order_addons_item ON order_addons(order_item_id);
+
+        CREATE TABLE IF NOT EXISTS stock_reservations (
+          id TEXT PRIMARY KEY,
+          order_id TEXT NOT NULL,
+          inventory_item_id TEXT NOT NULL,
+          qty_reserved REAL NOT NULL CHECK (qty_reserved > 0),
+          status TEXT NOT NULL CHECK (status IN ('reserved', 'committed', 'released', 'reversed')) DEFAULT 'reserved',
+          source_type TEXT NOT NULL DEFAULT 'recipe',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+          FOREIGN KEY (inventory_item_id) REFERENCES inventory_items(id) ON DELETE RESTRICT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_reservations_order ON stock_reservations(order_id);
+        CREATE INDEX IF NOT EXISTS idx_reservations_item ON stock_reservations(inventory_item_id);
+
+        CREATE TABLE IF NOT EXISTS stock_movements (
+          id TEXT PRIMARY KEY,
+          inventory_item_id TEXT NOT NULL,
+          inventory_item_name TEXT NOT NULL,
+          base_unit TEXT NOT NULL,
+          movement_type TEXT NOT NULL,
+          qty_added REAL NOT NULL DEFAULT 0,
+          qty_deducted REAL NOT NULL DEFAULT 0,
+          prev_qty REAL NOT NULL,
+          new_qty REAL NOT NULL,
+          unit_cost_snapshot REAL NOT NULL DEFAULT 0,
+          order_id TEXT,
+          order_number TEXT,
+          purchase_id TEXT,
+          purchase_number TEXT,
+          user_name TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (inventory_item_id) REFERENCES inventory_items(id) ON DELETE RESTRICT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_movements_item ON stock_movements(inventory_item_id);
+        CREATE INDEX IF NOT EXISTS idx_movements_created ON stock_movements(created_at);
+        CREATE INDEX IF NOT EXISTS idx_movements_type ON stock_movements(movement_type);
+
+        CREATE TABLE IF NOT EXISTS wastage_records (
+          id TEXT PRIMARY KEY,
+          inventory_item_id TEXT NOT NULL,
+          inventory_item_name TEXT NOT NULL,
+          base_unit TEXT NOT NULL,
+          quantity REAL NOT NULL CHECK (quantity > 0),
+          reason TEXT NOT NULL,
+          unit_cost_snapshot REAL NOT NULL DEFAULT 0,
+          estimated_loss_cost REAL NOT NULL DEFAULT 0,
+          date TEXT NOT NULL,
+          notes TEXT NOT NULL DEFAULT '',
+          created_by_user_name TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (inventory_item_id) REFERENCES inventory_items(id) ON DELETE RESTRICT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_wastage_date ON wastage_records(date);
+      `);
+
+      const ts = nowIso();
+      const invCats = [
+        ['icat-raw', 'Raw Materials', 'General raw restaurant supplies'],
+        ['icat-sauces', 'Sauces & Dips', 'Ketchup, mayonnaise, pizza sauce, garlic dips'],
+        ['icat-meat', 'Meat & Chicken', 'Chicken fillets, tikka chunks, pepperoni'],
+        ['icat-cheese', 'Cheese & Dairy', 'Mozzarella, cheddar, butter, cream'],
+        ['icat-veg', 'Vegetables & Toppings', 'Onions, tomatoes, capsicum, jalapenos, olives'],
+        ['icat-dough', 'Flour, Bread & Dough', 'Flour, burger buns, tortilla wraps, parathas'],
+        ['icat-oil', 'Oil & Spices', 'Cooking oil, seasoning, herbs, salt'],
+        ['icat-pkg', 'Packaging & Disposables', 'Pizza boxes, burger wrappers, carry bags, napkins'],
+        ['icat-prep', 'Prepared Items', 'Manually managed pre-prepared kitchen items'],
+      ];
+      const insCat = db.prepare(
+        'INSERT OR IGNORE INTO inventory_categories (id, name, description, created_at) VALUES (?, ?, ?, ?)'
+      );
+      for (const [id, name, desc] of invCats) {
+        insCat.run(id, name, desc, ts);
+      }
+
+      db.prepare(`
+        INSERT OR IGNORE INTO application_settings (key, value, updated_at)
+        VALUES ('purchase_sequence', '0', ?)
+      `).run(ts);
+
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
+        3,
+        'inventory_suppliers_purchases_recipes_addons_wastage',
+        ts
+      );
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  if (!applied.has(4)) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        CREATE TABLE orders_v4 (
+          id TEXT PRIMARY KEY,
+          order_number TEXT NOT NULL UNIQUE,
+          order_type TEXT NOT NULL CHECK (order_type IN ('walk_in', 'whatsapp')),
+          status TEXT NOT NULL CHECK (status IN ('pending', 'completed', 'cancelled')) DEFAULT 'pending',
+          print_status TEXT NOT NULL CHECK (print_status IN ('awaiting_print', 'printing', 'printed', 'failed')) DEFAULT 'awaiting_print',
+          customer_name TEXT NOT NULL DEFAULT 'Counter Customer',
+          customer_phone TEXT NOT NULL DEFAULT '',
+          delivery_address TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          subtotal REAL NOT NULL DEFAULT 0,
+          addons_total REAL NOT NULL DEFAULT 0,
+          discount REAL NOT NULL DEFAULT 0,
+          delivery_charge REAL NOT NULL DEFAULT 0,
+          total REAL NOT NULL DEFAULT 0,
+          total_cost REAL NOT NULL DEFAULT 0,
+          estimated_profit REAL NOT NULL DEFAULT 0,
+          inventory_deduction_status TEXT NOT NULL DEFAULT 'none',
+          created_by_user_id TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          completed_at TEXT,
+          FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+        );
+
+        INSERT INTO orders_v4 (
+          id, order_number, order_type, status, print_status,
+          customer_name, customer_phone, delivery_address, notes,
+          subtotal, addons_total, discount, delivery_charge, total, total_cost, estimated_profit,
+          inventory_deduction_status, created_by_user_id, created_at, updated_at, completed_at
+        )
+        SELECT
+          id, order_number,
+          CASE WHEN order_type = 'whatsapp' OR order_type = 'delivery' THEN 'whatsapp' ELSE 'walk_in' END,
+          status, print_status,
+          customer_name, customer_phone, delivery_address, notes,
+          subtotal, COALESCE(addons_total, 0), discount, delivery_charge, total, total_cost, estimated_profit,
+          COALESCE(inventory_deduction_status, 'none'), created_by_user_id, created_at, updated_at, completed_at
+        FROM orders;
+
+        DROP TABLE orders;
+        ALTER TABLE orders_v4 RENAME TO orders;
+
+        CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at);
+        CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+        CREATE INDEX IF NOT EXISTS idx_orders_print_status ON orders(print_status);
+        CREATE INDEX IF NOT EXISTS idx_orders_type ON orders(order_type);
+      `);
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
+        4,
+        'orders_walk_in_whatsapp_cancelled_check',
+        nowIso()
+      );
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
     }
   }
 }

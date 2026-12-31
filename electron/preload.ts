@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AddonInput,
+  AddonRecord,
   ApiResult,
   AuthStatus,
   BackupInfo,
@@ -7,9 +9,15 @@ import type {
   CategoryInput,
   CategoryRecord,
   CreateOrderInput,
+  CreatePurchaseInput,
+  CreateWastageInput,
   DatabaseHealth,
   Deal,
   DealInput,
+  InventoryCategoryRecord,
+  InventoryDashboardData,
+  InventoryItemInput,
+  InventoryItemRecord,
   OrderFilter,
   OrderRecord,
   OrderSummaryMetrics,
@@ -20,9 +28,18 @@ import type {
   Product,
   ProductCategory,
   ProductInput,
+  PurchaseFilter,
+  PurchaseRecord,
+  RecipeIngredientLine,
   ReportData,
+  StockAdjustmentInput,
+  StockMovementFilter,
+  StockMovementRecord,
+  SupplierInput,
+  SupplierRecord,
   SystemPrinter,
   ThemeMode,
+  WastageRecord,
 } from './shared/types';
 
 export interface PosBridgeAPI {
@@ -94,9 +111,47 @@ export interface PosBridgeAPI {
   orders: {
     nextNumber: () => Promise<ApiResult<string>>;
     create: (input: CreateOrderInput) => Promise<ApiResult<OrderRecord>>;
+    cancel: (orderId: string, reason: string) => Promise<ApiResult<OrderRecord>>;
     get: (orderId: string) => Promise<ApiResult<OrderRecord>>;
     list: (filter: OrderFilter) => Promise<ApiResult<OrderRecord[]>>;
     summary: (filter: OrderFilter) => Promise<ApiResult<OrderSummaryMetrics>>;
+  };
+  inventory: {
+    dashboard: () => Promise<ApiResult<InventoryDashboardData>>;
+    listCategories: () => Promise<ApiResult<InventoryCategoryRecord[]>>;
+    createCategory: (name: string, description?: string) => Promise<ApiResult<InventoryCategoryRecord>>;
+    listSuppliers: (includeArchived?: boolean) => Promise<ApiResult<SupplierRecord[]>>;
+    createSupplier: (input: SupplierInput) => Promise<ApiResult<SupplierRecord>>;
+    updateSupplier: (input: SupplierInput) => Promise<ApiResult<SupplierRecord>>;
+    setSupplierArchived: (id: string, archived: boolean) => Promise<ApiResult<SupplierRecord>>;
+    listItems: (opts?: {
+      includeArchived?: boolean;
+      categoryId?: string;
+      search?: string;
+    }) => Promise<ApiResult<InventoryItemRecord[]>>;
+    createItem: (input: InventoryItemInput) => Promise<ApiResult<InventoryItemRecord>>;
+    updateItem: (input: InventoryItemInput) => Promise<ApiResult<InventoryItemRecord>>;
+    setItemArchived: (id: string, archived: boolean) => Promise<ApiResult<InventoryItemRecord>>;
+    createPurchase: (input: CreatePurchaseInput) => Promise<ApiResult<PurchaseRecord>>;
+    listPurchases: (filter?: PurchaseFilter) => Promise<ApiResult<PurchaseRecord[]>>;
+    adjustStock: (input: StockAdjustmentInput) => Promise<ApiResult<InventoryItemRecord>>;
+    createWastage: (input: CreateWastageInput) => Promise<ApiResult<WastageRecord>>;
+    listWastage: (startDate?: string, endDate?: string) => Promise<ApiResult<WastageRecord[]>>;
+    listMovements: (filter?: StockMovementFilter) => Promise<ApiResult<StockMovementRecord[]>>;
+  };
+  recipes: {
+    get: (productId: string) => Promise<ApiResult<RecipeIngredientLine[]>>;
+    save: (
+      productId: string,
+      ingredients: Array<{ inventoryItemId: string; quantity: number }>,
+      costMode: 'manual' | 'recipe'
+    ) => Promise<ApiResult<{ recipe: RecipeIngredientLine[]; recipeCost: number }>>;
+  };
+  addons: {
+    list: (includeArchived?: boolean) => Promise<ApiResult<AddonRecord[]>>;
+    create: (input: AddonInput) => Promise<ApiResult<AddonRecord>>;
+    update: (input: AddonInput) => Promise<ApiResult<AddonRecord>>;
+    setArchived: (id: string, archived: boolean) => Promise<ApiResult<AddonRecord>>;
   };
   printer: {
     getPrinters: () => Promise<ApiResult<SystemPrinter[]>>;
@@ -175,9 +230,40 @@ const posAPI: PosBridgeAPI = {
   orders: {
     nextNumber: () => ipcRenderer.invoke('orders:nextNumber'),
     create: (input) => ipcRenderer.invoke('orders:create', input),
+    cancel: (orderId, reason) => ipcRenderer.invoke('orders:cancel', orderId, reason),
     get: (orderId) => ipcRenderer.invoke('orders:get', orderId),
     list: (filter) => ipcRenderer.invoke('orders:list', filter),
     summary: (filter) => ipcRenderer.invoke('orders:summary', filter),
+  },
+  inventory: {
+    dashboard: () => ipcRenderer.invoke('inventory:dashboard'),
+    listCategories: () => ipcRenderer.invoke('inventory:listCategories'),
+    createCategory: (name, description) => ipcRenderer.invoke('inventory:createCategory', name, description),
+    listSuppliers: (includeArchived) => ipcRenderer.invoke('inventory:listSuppliers', includeArchived),
+    createSupplier: (input) => ipcRenderer.invoke('inventory:createSupplier', input),
+    updateSupplier: (input) => ipcRenderer.invoke('inventory:updateSupplier', input),
+    setSupplierArchived: (id, archived) => ipcRenderer.invoke('inventory:setSupplierArchived', id, archived),
+    listItems: (opts) => ipcRenderer.invoke('inventory:listItems', opts),
+    createItem: (input) => ipcRenderer.invoke('inventory:createItem', input),
+    updateItem: (input) => ipcRenderer.invoke('inventory:updateItem', input),
+    setItemArchived: (id, archived) => ipcRenderer.invoke('inventory:setItemArchived', id, archived),
+    createPurchase: (input) => ipcRenderer.invoke('inventory:createPurchase', input),
+    listPurchases: (filter) => ipcRenderer.invoke('inventory:listPurchases', filter),
+    adjustStock: (input) => ipcRenderer.invoke('inventory:adjustStock', input),
+    createWastage: (input) => ipcRenderer.invoke('inventory:createWastage', input),
+    listWastage: (startDate, endDate) => ipcRenderer.invoke('inventory:listWastage', startDate, endDate),
+    listMovements: (filter) => ipcRenderer.invoke('inventory:listMovements', filter),
+  },
+  recipes: {
+    get: (productId) => ipcRenderer.invoke('recipes:get', productId),
+    save: (productId, ingredients, costMode) =>
+      ipcRenderer.invoke('recipes:save', productId, ingredients, costMode),
+  },
+  addons: {
+    list: (includeArchived) => ipcRenderer.invoke('addons:list', includeArchived),
+    create: (input) => ipcRenderer.invoke('addons:create', input),
+    update: (input) => ipcRenderer.invoke('addons:update', input),
+    setArchived: (id, archived) => ipcRenderer.invoke('addons:setArchived', id, archived),
   },
   printer: {
     getPrinters: () => ipcRenderer.invoke('printer:getPrinters'),

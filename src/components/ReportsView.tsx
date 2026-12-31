@@ -25,6 +25,7 @@ import type {
 import {
   formatDateTime,
   formatMoney,
+  inventoryStatusMeta,
   orderTypeLabel,
   printStatusMeta,
 } from '../lib/format';
@@ -40,10 +41,10 @@ const DEFAULT_SUMMARY: OrderSummaryMetrics = {
   totalOrders: 0,
   completedOrders: 0,
   pendingOrders: 0,
+  cancelledOrders: 0,
   failedPrintOrders: 0,
   printedOrders: 0,
   whatsappOrders: 0,
-  deliveryOrders: 0,
   walkInOrders: 0,
   totalCompletedSales: 0,
   totalDiscounts: 0,
@@ -51,9 +52,11 @@ const DEFAULT_SUMMARY: OrderSummaryMetrics = {
   totalCost: 0,
   estimatedGrossProfit: 0,
   estimatedGrossMargin: 0,
+  totalWastageLoss: 0,
+  totalOtherLoss: 0,
+  estimatedOperatingResult: 0,
   walkInSales: 0,
   whatsappSales: 0,
-  deliverySales: 0,
 };
 
 function todayInputDate(): string {
@@ -323,17 +326,18 @@ export function ReportsView({
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             {[
               { label: 'Total Orders', value: String(reportData.summary.totalOrders), sub: `${reportData.summary.completedOrders} completed` },
-              { label: 'Walk-in Sales', value: formatMoney(reportData.summary.walkInSales, currencySymbol) },
-              { label: 'WhatsApp Sales', value: formatMoney(reportData.summary.whatsappSales, currencySymbol) },
-              { label: 'Delivery Sales', value: formatMoney(reportData.summary.deliverySales, currencySymbol) },
-              { label: 'Discounts Given', value: formatMoney(reportData.summary.totalDiscounts, currencySymbol) },
-              { label: 'Delivery Charges', value: formatMoney(reportData.summary.totalDeliveryCharges, currencySymbol) },
-              { label: 'Completed Net Sales', value: formatMoney(reportData.summary.totalCompletedSales, currencySymbol) },
+              { label: 'Walk-in Sales', value: formatMoney(reportData.summary.walkInSales, currencySymbol), sub: `${reportData.summary.walkInOrders} orders` },
+              { label: 'WhatsApp Sales', value: formatMoney(reportData.summary.whatsappSales, currencySymbol), sub: `${reportData.summary.whatsappOrders} orders` },
+              { label: 'Completed Sales', value: formatMoney(reportData.summary.totalCompletedSales, currencySymbol), sub: `Disc ${formatMoney(reportData.summary.totalDiscounts, currencySymbol)} • Del ${formatMoney(reportData.summary.totalDeliveryCharges, currencySymbol)}` },
+              { label: 'Est. COGS (Cost)', value: formatMoney(reportData.summary.totalCost, currencySymbol), sub: 'Historical snapshots' },
               {
                 label: `Est. Gross Profit (${reportData.summary.estimatedGrossMargin.toFixed(1)}%)`,
                 value: formatMoney(reportData.summary.estimatedGrossProfit, currencySymbol),
+                sub: 'Before wastage/expenses',
                 highlight: true,
               },
+              { label: 'Recorded Wastage/Loss', value: formatMoney(reportData.summary.totalWastageLoss + reportData.summary.totalOtherLoss, currencySymbol), sub: 'Stock losses' },
+              { label: 'Operating Result*', value: formatMoney(reportData.summary.estimatedOperatingResult, currencySymbol), sub: '*Before rent/salaries/bills' },
             ].map((k) => (
               <div
                 key={k.label}
@@ -457,51 +461,60 @@ export function ReportsView({
           </div>
         </div>
 
-        {/* Summary KPI Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
-          <div className="pos-card p-4">
-            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>Total Orders</div>
-            <div className="text-2xl font-bold tabular-nums mt-1" style={{ color: 'var(--text-primary)' }}>
+        {/* Summary P&L KPI Cards */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+          <div className="pos-card p-3.5">
+            <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>Total Orders</div>
+            <div className="text-xl font-bold tabular-nums mt-1" style={{ color: 'var(--text-primary)' }}>
               {summary.totalOrders}
             </div>
-            <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-              {summary.completedOrders} completed • {summary.pendingOrders} unconfirmed
+            <div className="text-[10px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+              {summary.completedOrders} done • {summary.pendingOrders} unconf • {summary.cancelledOrders} canc
             </div>
           </div>
-          <div className="pos-card p-4">
-            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>Completed Sales</div>
-            <div className="text-2xl font-bold tabular-nums mt-1" style={{ color: 'var(--text-primary)' }}>
+          <div className="pos-card p-3.5">
+            <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>Completed Revenue</div>
+            <div className="text-xl font-bold tabular-nums mt-1" style={{ color: 'var(--text-primary)' }}>
               {formatMoney(summary.totalCompletedSales, currencySymbol)}
             </div>
-            <div className="text-[11px] mt-0.5 tabular-nums" style={{ color: 'var(--success-text)' }}>
-              Est. Profit: {formatMoney(summary.estimatedGrossProfit, currencySymbol)} ({summary.estimatedGrossMargin.toFixed(1)}%)
+            <div className="text-[10px] mt-0.5 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+              Disc {formatMoney(summary.totalDiscounts, currencySymbol)} • Del {formatMoney(summary.totalDeliveryCharges, currencySymbol)}
             </div>
           </div>
-          <div className="pos-card p-4">
-            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>Printed Orders</div>
-            <div className="text-2xl font-bold tabular-nums mt-1" style={{ color: 'var(--text-primary)' }}>
-              {summary.printedOrders}
+          <div className="pos-card p-3.5">
+            <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>Walk-in / WhatsApp</div>
+            <div className="text-xl font-bold tabular-nums mt-1" style={{ color: 'var(--text-primary)' }}>
+              {summary.walkInOrders} / {summary.whatsappOrders}
             </div>
-            <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-              {summary.failedPrintOrders > 0 ? `${summary.failedPrintOrders} failed print` : 'No failed prints'}
-            </div>
-          </div>
-          <div className="pos-card p-4">
-            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>WhatsApp Orders</div>
-            <div className="text-2xl font-bold tabular-nums mt-1" style={{ color: 'var(--text-primary)' }}>
-              {summary.whatsappOrders}
-            </div>
-            <div className="text-[11px] mt-0.5 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-              {formatMoney(summary.whatsappSales, currencySymbol)} completed
+            <div className="text-[10px] mt-0.5 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+              {formatMoney(summary.walkInSales, currencySymbol)} / {formatMoney(summary.whatsappSales, currencySymbol)}
             </div>
           </div>
-          <div className="pos-card p-4">
-            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>Delivery Orders</div>
-            <div className="text-2xl font-bold tabular-nums mt-1" style={{ color: 'var(--text-primary)' }}>
-              {summary.deliveryOrders}
+          <div className="pos-card p-3.5">
+            <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>Est. Gross Profit</div>
+            <div className="text-xl font-bold tabular-nums mt-1" style={{ color: 'var(--success-text)' }}>
+              {formatMoney(summary.estimatedGrossProfit, currencySymbol)}
             </div>
-            <div className="text-[11px] mt-0.5 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-              {formatMoney(summary.deliverySales, currencySymbol)} completed
+            <div className="text-[10px] mt-0.5 tabular-nums" style={{ color: 'var(--success-text)' }}>
+              Margin: {summary.estimatedGrossMargin.toFixed(1)}% (COGS {formatMoney(summary.totalCost, currencySymbol)})
+            </div>
+          </div>
+          <div className="pos-card p-3.5">
+            <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>Wastage / Loss</div>
+            <div className="text-xl font-bold tabular-nums mt-1" style={{ color: summary.totalWastageLoss + summary.totalOtherLoss > 0 ? 'var(--error-text)' : 'var(--text-primary)' }}>
+              {formatMoney(summary.totalWastageLoss + summary.totalOtherLoss, currencySymbol)}
+            </div>
+            <div className="text-[10px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+              Recorded stock loss
+            </div>
+          </div>
+          <div className="pos-card p-3.5">
+            <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>Operating Result*</div>
+            <div className="text-xl font-bold tabular-nums mt-1" style={{ color: 'var(--text-primary)' }}>
+              {formatMoney(summary.estimatedOperatingResult, currencySymbol)}
+            </div>
+            <div className="text-[10px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+              *Before rent/salaries/bills
             </div>
           </div>
         </div>
@@ -586,7 +599,6 @@ export function ReportsView({
               <option value="all">All Order Types</option>
               <option value="walk_in">Walk-in</option>
               <option value="whatsapp">WhatsApp</option>
-              <option value="delivery">Home Delivery</option>
             </select>
 
             <select
@@ -631,13 +643,14 @@ export function ReportsView({
                 <th className="text-left font-medium px-3.5 py-3">Items Summary</th>
                 <th className="text-right font-medium px-3.5 py-3">Total</th>
                 <th className="text-left font-medium px-3.5 py-3">Print Status</th>
+                <th className="text-left font-medium px-3.5 py-3">Inventory</th>
                 <th className="text-right font-medium px-3.5 py-3">Actions</th>
               </tr>
             </thead>
             <tbody>
               {orders.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-12 text-center" style={{ color: 'var(--text-secondary)' }}>
+                  <td colSpan={9} className="px-4 py-12 text-center" style={{ color: 'var(--text-secondary)' }}>
                     {loading ? 'Loading orders...' : 'No orders found for the selected filter.'}
                   </td>
                 </tr>
@@ -685,6 +698,11 @@ export function ReportsView({
                       </td>
                       <td className="px-3.5 py-3 whitespace-nowrap">
                         <span className={statusInfo.className}>{statusInfo.label}</span>
+                      </td>
+                      <td className="px-3.5 py-3 whitespace-nowrap">
+                        <span className={inventoryStatusMeta(order.inventoryDeductionStatus).className}>
+                          {inventoryStatusMeta(order.inventoryDeductionStatus).label}
+                        </span>
                       </td>
                       <td className="px-3.5 py-3">
                         <div className="flex items-center justify-end gap-1 whitespace-nowrap">
@@ -799,13 +817,21 @@ export function ReportsView({
                 Item Snapshots
               </div>
               {selectedOrder.items.map((item) => (
-                <div key={item.id} className="flex justify-between gap-2 tabular-nums">
-                  <span style={{ color: 'var(--text-primary)' }}>
-                    {item.quantity}× {item.nameSnapshot}
-                  </span>
-                  <span className="font-semibold shrink-0" style={{ color: 'var(--text-primary)' }}>
-                    {formatMoney(item.lineTotal, currencySymbol)}
-                  </span>
+                <div key={item.id} className="space-y-0.5">
+                  <div className="flex justify-between gap-2 tabular-nums">
+                    <span style={{ color: 'var(--text-primary)' }}>
+                      {item.quantity}× {item.nameSnapshot}
+                    </span>
+                    <span className="font-semibold shrink-0" style={{ color: 'var(--text-primary)' }}>
+                      {formatMoney(item.lineTotal, currencySymbol)}
+                    </span>
+                  </div>
+                  {(item.addons ?? []).map((a) => (
+                    <div key={a.id} className="flex justify-between gap-2 pl-3 text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                      <span>+ {a.quantity}× {a.nameSnapshot}</span>
+                      <span>{formatMoney(a.lineTotal, currencySymbol)}</span>
+                    </div>
+                  ))}
                 </div>
               ))}
               <div className="border-t pt-2 space-y-1 tabular-nums" style={{ borderColor: 'var(--border-color)' }}>
@@ -813,6 +839,12 @@ export function ReportsView({
                   <span>Subtotal</span>
                   <span>{formatMoney(selectedOrder.subtotal, currencySymbol)}</span>
                 </div>
+                {selectedOrder.addonsTotal > 0 && (
+                  <div className="flex justify-between" style={{ color: 'var(--text-secondary)' }}>
+                    <span>Add-ons / Extras</span>
+                    <span>{formatMoney(selectedOrder.addonsTotal, currencySymbol)}</span>
+                  </div>
+                )}
                 {selectedOrder.discount > 0 && (
                   <div className="flex justify-between" style={{ color: 'var(--text-secondary)' }}>
                     <span>Discount</span>
@@ -883,33 +915,60 @@ export function ReportsView({
             </div>
           </div>
 
-          <div className="p-4 border-t" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-card)' }}>
-            <button
-              type="button"
-              disabled={printingOrderId === selectedOrder.id}
-              onClick={() =>
-                handlePrintAction(
-                  selectedOrder,
-                  selectedOrder.printStatus === 'printed'
-                    ? 'reprint'
-                    : selectedOrder.printStatus === 'failed'
-                      ? 'retry'
-                      : 'initial'
-                )
-              }
-              className="btn-primary w-full text-xs py-2.5"
-            >
-              {printingOrderId === selectedOrder.id ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Printer className="w-3.5 h-3.5" />
-              )}
-              {selectedOrder.printStatus === 'printed'
-                ? 'Reprint Receipt (No Duplicate Sale)'
-                : selectedOrder.printStatus === 'failed'
-                  ? 'Retry Print Job'
-                  : 'Print Receipt Now'}
-            </button>
+          <div className="p-4 border-t space-y-2" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-card)' }}>
+            {selectedOrder.status !== 'cancelled' && (
+              <button
+                type="button"
+                disabled={printingOrderId === selectedOrder.id}
+                onClick={() =>
+                  handlePrintAction(
+                    selectedOrder,
+                    selectedOrder.printStatus === 'printed'
+                      ? 'reprint'
+                      : selectedOrder.printStatus === 'failed'
+                        ? 'retry'
+                        : 'initial'
+                  )
+                }
+                className="btn-primary w-full text-xs py-2.5"
+              >
+                {printingOrderId === selectedOrder.id ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Printer className="w-3.5 h-3.5" />
+                )}
+                {selectedOrder.printStatus === 'printed'
+                  ? 'Reprint Receipt (No Duplicate Sale)'
+                  : selectedOrder.printStatus === 'failed'
+                    ? 'Retry Print Job'
+                    : 'Print Receipt Now'}
+              </button>
+            )}
+            {selectedOrder.status !== 'cancelled' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = window.confirm(
+                    selectedOrder.status === 'completed'
+                      ? `Cancel completed order ${selectedOrder.orderNumber}? Stock deduction will be reversed with an audit entry.`
+                      : `Cancel unconfirmed order ${selectedOrder.orderNumber}? Reserved stock will be released.`
+                  );
+                  if (!ok) return;
+                  try {
+                    const updated = await unwrap(getPosApi().orders.cancel(selectedOrder.id, 'Admin cancelled from Reports'));
+                    setSelectedOrder(updated);
+                    await loadData();
+                    await onRefreshGlobalPending();
+                    onNotify('warning', `Order ${updated.orderNumber} cancelled`, 'Inventory reservation/deduction updated safely.');
+                  } catch (err) {
+                    onNotify('error', 'Cancel failed', err instanceof Error ? err.message : undefined);
+                  }
+                }}
+                className="btn-danger w-full text-xs py-2"
+              >
+                {selectedOrder.status === 'completed' ? 'Cancel & Reverse Stock' : 'Cancel & Release Reservation'}
+              </button>
+            )}
           </div>
         </aside>
       )}

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import net from 'node:net';
 import { BrowserWindow } from 'electron';
 import { getDb, makeId, nowIso } from '../db/database';
-import { getOrderById } from './orderService';
+import { commitOrderStockDeduction, getOrderById } from './orderService';
 import { getBusinessSettings } from './settingsService';
 import type {
   BusinessSettings,
@@ -44,9 +44,8 @@ function formatReceiptDate(iso: string): string {
 }
 
 function formatOrderTypeLabel(type: string): string {
-  if (type === 'whatsapp') return 'WhatsApp Order';
-  if (type === 'delivery') return 'Home Delivery';
-  return 'Walk-in Counter';
+  if (type === 'whatsapp') return 'WHATSAPP';
+  return 'WALK-IN';
 }
 
 function rowToPrinterSettings(row: Record<string, unknown> | undefined): PrinterSettings {
@@ -248,6 +247,13 @@ export async function refreshPrinters(windowRef: BrowserWindow | null): Promise<
       /usb/i.test(p.description || '') ||
       /usb|pos|thermal|epson|xprinter|bixolon|star|rongta|hprt/i.test(p.name);
 
+    const isThermalLikely =
+      /pos|thermal|receipt|epson|tm-|xprinter|bixolon|star|tsp|rongta|hprt|munbyn|zebra|58mm|80mm|citizen/i.test(
+        `${p.name} ${driverName} ${p.description || ''}`
+      );
+    const isVirtualOffice =
+      /pdf|onenote|xps|fax|wps|adobe|cutepdf|foxit/i.test(`${p.name} ${driverName}`);
+
     return {
       name: p.name,
       displayName: p.displayName || p.name,
@@ -259,6 +265,7 @@ export async function refreshPrinters(windowRef: BrowserWindow | null): Promise<
       driverName,
       portName,
       isUsb,
+      isThermalLikely: isThermalLikely && !isVirtualOffice,
       driverInstalled: Boolean(driverName.trim()),
     };
   });
@@ -358,8 +365,17 @@ export function buildReceiptHtml(
   const symbol = business.currencySymbol || 'Rs.';
 
   const itemRows = order.items
-    .map(
-      (item) => `
+    .map((item) => {
+      const addonHtml = (item.addons ?? [])
+        .map(
+          (a) => `
+          <tr style="font-size:0.88em;color:#222;">
+            <td style="padding:1px 0 1px 8px;">+ ${a.quantity}× ${escapeHtml(a.nameSnapshot)}</td>
+            <td style="padding:1px 0;text-align:right;white-space:nowrap;">${formatCurrency(a.lineTotal, symbol)}</td>
+          </tr>`
+        )
+        .join('');
+      return `
       <tr>
         <td style="padding:3px 0;vertical-align:top;">
           <div style="font-weight:600;">${escapeHtml(item.nameSnapshot)}</div>
@@ -369,8 +385,9 @@ export function buildReceiptHtml(
           ${formatCurrency(item.lineTotal, symbol)}
         </td>
       </tr>
-    `
-    )
+      ${addonHtml}
+    `;
+    })
     .join('');
 
   const customerBlock =
@@ -447,8 +464,9 @@ export function buildReceiptHtml(
   </table>
   <div class="divider"></div>
   <div class="meta-row"><span>Subtotal</span><span>${formatCurrency(order.subtotal, symbol)}</span></div>
+  ${order.addonsTotal > 0 ? `<div class="meta-row"><span>Add-ons / Extras</span><span>${formatCurrency(order.addonsTotal, symbol)}</span></div>` : ''}
   ${order.discount > 0 ? `<div class="meta-row"><span>Discount</span><span>- ${formatCurrency(order.discount, symbol)}</span></div>` : ''}
-  ${order.deliveryCharge > 0 ? `<div class="meta-row"><span>Delivery</span><span>${formatCurrency(order.deliveryCharge, symbol)}</span></div>` : ''}
+  ${order.deliveryCharge > 0 ? `<div class="meta-row"><span>Delivery Charges</span><span>${formatCurrency(order.deliveryCharge, symbol)}</span></div>` : ''}
   <div class="solid-divider"></div>
   <div class="meta-row total-row"><span>GRAND TOTAL</span><span>${formatCurrency(order.total, symbol)}</span></div>
   ${notesBlock}
@@ -556,9 +574,20 @@ function buildEscPosOrderBuffer(
         'ascii'
       )
     );
+    for (const a of item.addons ?? []) {
+      parts.push(
+        Buffer.from(
+          lr(`  + ${a.quantity}x ${a.nameSnapshot}`, formatCurrency(a.lineTotal, symbol)),
+          'ascii'
+        )
+      );
+    }
   }
   parts.push(Buffer.from(`${line}\n`, 'ascii'));
   parts.push(Buffer.from(lr('Subtotal', formatCurrency(order.subtotal, symbol)), 'ascii'));
+  if (order.addonsTotal > 0) {
+    parts.push(Buffer.from(lr('Add-ons', formatCurrency(order.addonsTotal, symbol)), 'ascii'));
+  }
   if (order.discount > 0) {
     parts.push(Buffer.from(lr('Discount', `- ${formatCurrency(order.discount, symbol)}`), 'ascii'));
   }
@@ -926,6 +955,8 @@ async function executeOrderPrint(
         db.prepare(
           "UPDATE orders SET status = 'completed', print_status = 'printed', completed_at = COALESCE(completed_at, ?), updated_at = ? WHERE id = ?"
         ).run(ts, ts, orderId);
+        // Commit reserved stock deduction atomically (idempotent — never double-deducts!)
+        commitOrderStockDeduction(orderId, 'Printer Service (Network)');
       }
       return {
         success: true,
@@ -1074,6 +1105,8 @@ async function executeOrderPrint(
     db.prepare(
       "UPDATE orders SET status = 'completed', print_status = 'printed', completed_at = COALESCE(completed_at, ?), updated_at = ? WHERE id = ?"
     ).run(ts, ts, orderId);
+    // Commit reserved stock deduction atomically (idempotent — never double-deducts!)
+    commitOrderStockDeduction(orderId, 'Printer Service (Windows Driver)');
   }
 
   return {

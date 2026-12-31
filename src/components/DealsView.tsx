@@ -388,13 +388,20 @@ export function DealsView({
                       </span>
                     </div>
 
-                    <ul className="space-y-0.5 text-xs mb-3" style={{ color: 'var(--text-secondary)' }}>
+                    <ul className="space-y-0.5 text-xs mb-2" style={{ color: 'var(--text-secondary)' }}>
                       {d.items.map((item) => (
                         <li key={item.productId}>
                           • {item.quantity}× {item.productName}
                         </li>
                       ))}
                     </ul>
+
+                    {d.recipeIngredientsSummary && d.recipeIngredientsSummary.length > 0 && (
+                      <div className="text-[10px] mb-2.5 px-2.5 py-1.5 rounded-lg border" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-color)', color: 'var(--text-secondary)' }}>
+                        <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>Stock Deduction: </span>
+                        {d.recipeIngredientsSummary.map((r) => `${r.quantity}${r.baseUnit} ${r.inventoryItemName}`).join(', ')}
+                      </div>
+                    )}
 
                     {!hideCost && (
                       <div

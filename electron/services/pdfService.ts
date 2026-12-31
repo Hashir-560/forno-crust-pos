@@ -69,21 +69,16 @@ export async function generateReportPdf(
 
     doc.moveTo(42, 102).lineTo(42 + pageWidth, 102).strokeColor('#E5E5E2').lineWidth(1).stroke();
 
-    // KPI Cards Grid (2 rows x 4 cols)
+    // KPI Cards Grid (2 rows x 4 cols) — P&L & Revenue honest labels
     const kpis = [
       { label: 'Total Orders', value: String(report.summary.totalOrders), sub: `${report.summary.completedOrders} completed` },
       { label: 'Walk-in Sales', value: money(report.summary.walkInSales, symbol), sub: `${report.summary.walkInOrders} orders` },
       { label: 'WhatsApp Sales', value: money(report.summary.whatsappSales, symbol), sub: `${report.summary.whatsappOrders} orders` },
-      { label: 'Delivery Sales', value: money(report.summary.deliverySales, symbol), sub: `${report.summary.deliveryOrders} orders` },
-      { label: 'Discounts Given', value: money(report.summary.totalDiscounts, symbol), sub: 'Completed orders' },
-      { label: 'Delivery Charges', value: money(report.summary.totalDeliveryCharges, symbol), sub: 'Collected' },
-      { label: 'Completed Sales', value: money(report.summary.totalCompletedSales, symbol), sub: `${report.summary.printedOrders} printed` },
-      {
-        label: `Est. Gross Profit (${report.summary.estimatedGrossMargin.toFixed(1)}%)`,
-        value: money(report.summary.estimatedGrossProfit, symbol),
-        sub: 'Excl. pending/failed',
-        highlight: true,
-      },
+      { label: 'Completed Sales', value: money(report.summary.totalCompletedSales, symbol), sub: `Disc ${money(report.summary.totalDiscounts, symbol)} • Del ${money(report.summary.totalDeliveryCharges, symbol)}` },
+      { label: 'Est. COGS (Cost)', value: money(report.summary.totalCost, symbol), sub: 'Historical snapshots' },
+      { label: `Est. Gross Profit (${report.summary.estimatedGrossMargin.toFixed(1)}%)`, value: money(report.summary.estimatedGrossProfit, symbol), sub: 'Before wastage/expenses', highlight: true },
+      { label: 'Recorded Wastage/Loss', value: money(report.summary.totalWastageLoss + report.summary.totalOtherLoss, symbol), sub: 'Excluded from sales' },
+      { label: 'Operating Result*', value: money(report.summary.estimatedOperatingResult, symbol), sub: '*Before rent/salaries/bills' },
     ];
 
     const colGap = 8;
@@ -253,6 +248,66 @@ export async function generateReportPdf(
       dealRows,
       ['Grand Total (Products + Deals)', '', String(totalQty), money(totalRev, symbol), money(totalProf, symbol)]
     );
+
+    if (report.addonBreakdown.length > 0) {
+      drawTable(
+        'Add-ons / Extra Toppings Sales',
+        ['Add-on', 'Type', 'Qty Sold', 'Revenue', 'Est. Profit'],
+        [195, 105, 58, 76, 77],
+        report.addonBreakdown.map((a) => [
+          a.name,
+          'Add-on',
+          String(a.quantitySold),
+          money(a.revenue, symbol),
+          money(a.estimatedProfit, symbol),
+        ])
+      );
+    }
+
+    if (report.ingredientConsumption.length > 0) {
+      drawTable(
+        'Ingredient Consumption (Completed Orders)',
+        ['Ingredient', 'Unit', 'Qty Used', 'Est. Cost', ''],
+        [205, 70, 80, 90, 66],
+        report.ingredientConsumption.map((c) => [
+          c.name,
+          c.baseUnit,
+          String(c.qtyConsumed),
+          money(c.estimatedCost, symbol),
+          '',
+        ])
+      );
+    }
+
+    if (report.wastageSummary.length > 0) {
+      drawTable(
+        'Wastage & Recorded Loss',
+        ['Inventory Item', 'Reason', 'Qty', 'Est. Loss', ''],
+        [195, 110, 75, 85, 46],
+        report.wastageSummary.map((w) => [
+          w.name,
+          w.reason.replace('_', ' '),
+          `${w.quantity} ${w.baseUnit}`,
+          money(w.estimatedLossCost, symbol),
+          '',
+        ])
+      );
+    }
+
+    if (report.supplierPurchasesSummary.length > 0) {
+      drawTable(
+        'Supplier Purchases Summary',
+        ['Supplier', 'Records', 'Total Purchased', '', ''],
+        [220, 75, 120, 48, 48],
+        report.supplierPurchasesSummary.map((s) => [
+          s.supplierName,
+          String(s.purchaseCount),
+          money(s.totalAmount, symbol),
+          '',
+          '',
+        ])
+      );
+    }
 
     doc
       .font('Helvetica')

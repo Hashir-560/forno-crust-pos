@@ -16,6 +16,7 @@ export function getBusinessSettings(): BusinessSettings {
       logoDataUrl: null,
       currencySymbol: 'Rs.',
       cashierHideCost: false,
+      allowNegativeStockOverride: false,
       updatedAt: nowIso(),
     };
   }
@@ -27,6 +28,7 @@ export function getBusinessSettings(): BusinessSettings {
     logoDataUrl: row.logo_data_url ? String(row.logo_data_url) : null,
     currencySymbol: String(row.currency_symbol || 'Rs.'),
     cashierHideCost: Number(row.cashier_hide_cost) === 1,
+    allowNegativeStockOverride: Number(row.allow_negative_stock_override ?? 0) === 1,
     updatedAt: String(row.updated_at),
   };
 }
@@ -42,7 +44,7 @@ export function saveBusinessSettings(input: Partial<BusinessSettings>): Business
   db.prepare(`
     UPDATE business_settings
     SET name = ?, address = ?, phone = ?, receipt_footer = ?, logo_data_url = ?,
-        currency_symbol = ?, cashier_hide_cost = ?, updated_at = ?
+        currency_symbol = ?, cashier_hide_cost = ?, allow_negative_stock_override = ?, updated_at = ?
     WHERE id = 1
   `).run(
     name,
@@ -52,6 +54,7 @@ export function saveBusinessSettings(input: Partial<BusinessSettings>): Business
     input.logoDataUrl === undefined ? current.logoDataUrl : input.logoDataUrl,
     (input.currencySymbol ?? current.currencySymbol).trim() || 'Rs.',
     (input.cashierHideCost ?? current.cashierHideCost) ? 1 : 0,
+    (input.allowNegativeStockOverride ?? current.allowNegativeStockOverride) ? 1 : 0,
     nowIso()
   );
 

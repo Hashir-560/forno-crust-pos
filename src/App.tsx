@@ -8,6 +8,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import type {
+  AddonRecord,
   AuthStatus,
   BusinessSettings,
   CategoryRecord,
@@ -18,10 +19,11 @@ import type {
   PrinterSettings,
   Product,
   ProductCategory,
+  StockShortageItem,
   SystemPrinter,
   ThemeMode,
 } from './types';
-import { getPosApi, isElectronRuntime, unwrap } from './lib/posApi';
+import { ClientStockShortageError, getPosApi, isElectronRuntime, unwrap } from './lib/posApi';
 import { formatMoney } from './lib/format';
 import { onUsbDeviceChange } from './lib/webusb';
 import { AuthScreen } from './components/AuthScreen';
@@ -29,6 +31,7 @@ import { Sidebar } from './components/Sidebar';
 import { HomeView } from './components/HomeView';
 import { ProductsView } from './components/ProductsView';
 import { DealsView } from './components/DealsView';
+import { InventoryView } from './components/InventoryView';
 import { OrderDrawer, type CartItem } from './components/OrderDrawer';
 import { WhatsAppView } from './components/WhatsAppView';
 import { ReportsView } from './components/ReportsView';
@@ -55,6 +58,7 @@ export function App() {
     logoDataUrl: null,
     currencySymbol: 'Rs.',
     cashierHideCost: false,
+    allowNegativeStockOverride: false,
     updatedAt: '',
   });
   const [theme, setTheme] = useState<ThemeMode>('dark');
@@ -68,6 +72,7 @@ export function App() {
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [deals, setDeals] = useState<Deal[]>([]);
+  const [addons, setAddons] = useState<AddonRecord[]>([]);
   const [printers, setPrinters] = useState<SystemPrinter[]>([]);
   const [printerSettings, setPrinterSettings] = useState<PrinterSettings>({
     printerName: '',
@@ -88,9 +93,13 @@ export function App() {
   const [nextOrderNumber, setNextOrderNumber] = useState('#ORD-2026-0001');
   const [orderType, setOrderType] = useState<OrderType>('walk_in');
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [deliveryAddress, setDeliveryAddress] = useState('');
   const [discount, setDiscount] = useState(0);
   const [deliveryCharge, setDeliveryCharge] = useState(0);
   const [notes, setNotes] = useState('');
+  const [stockShortages, setStockShortages] = useState<StockShortageItem[]>([]);
   const [activeSavedOrder, setActiveSavedOrder] = useState<OrderRecord | null>(null);
   const [busyAction, setBusyAction] = useState<'none' | 'place' | 'print' | 'retry'>('none');
 
@@ -144,10 +153,11 @@ export function App() {
 
   const loadWorkspaceData = useCallback(async () => {
     const api = getPosApi();
-    const [cats, prods, dls, biz, nextNo, prSettings, prList, allSummary] = await Promise.all([
+    const [cats, prods, dls, adns, biz, nextNo, prSettings, prList, allSummary] = await Promise.all([
       unwrap(api.categories.list()),
       unwrap(api.products.list({ includeArchived: true })),
       unwrap(api.deals.list({ includeArchived: true })),
+      unwrap(api.addons.list(false)),
       unwrap(api.settings.getBusiness()),
       unwrap(api.orders.nextNumber()),
       unwrap(api.printer.getSelectedPrinter()),
@@ -157,6 +167,7 @@ export function App() {
     setCategories(cats);
     setProducts(prods);
     setDeals(dls);
+    setAddons(adns);
     setBusiness(biz);
     setHideCost(biz.cashierHideCost);
     setNextOrderNumber(nextNo);
@@ -281,6 +292,7 @@ export function App() {
       setDeliveryCharge(0);
       setNotes('');
     }
+    setStockShortages([]);
     const key = `product:${product.id}`;
     setCart((prev) => {
       const existing = prev.find((i) => i.key === key);
@@ -297,6 +309,7 @@ export function App() {
           imagePath: product.imagePath,
           unitPrice: product.sellingPrice,
           quantity: 1,
+          addons: [],
         },
       ];
     });
@@ -312,6 +325,7 @@ export function App() {
       setDeliveryCharge(0);
       setNotes('');
     }
+    setStockShortages([]);
     const key = `deal:${deal.id}`;
     setCart((prev) => {
       const existing = prev.find((i) => i.key === key);
@@ -328,6 +342,7 @@ export function App() {
           imagePath: deal.imagePath,
           unitPrice: deal.sellingPrice,
           quantity: 1,
+          addons: [],
         },
       ];
     });
@@ -344,28 +359,64 @@ export function App() {
   }, [cart]);
 
   const totalCartItems = cart.reduce((s, i) => s + i.quantity, 0);
-  const cartSubtotal = cart.reduce((s, i) => s + i.unitPrice * i.quantity, 0);
+  const cartSubtotal = cart.reduce(
+    (s, i) =>
+      s +
+      i.unitPrice * i.quantity +
+      (i.addons ?? []).reduce((as, a) => as + a.unitPrice * a.quantity, 0),
+    0
+  );
 
-  const handlePlaceOrder = async () => {
+  const buildOrderPayload = (allowOverride = false) => ({
+    orderType,
+    customerName: customerName.trim() || undefined,
+    customerPhone: customerPhone.trim() || undefined,
+    deliveryAddress: deliveryAddress.trim() || undefined,
+    discount,
+    deliveryCharge,
+    notes,
+    allowNegativeStockOverride: allowOverride,
+    items: cart.map((i) => ({
+      itemType: i.itemType,
+      itemId: i.itemId,
+      quantity: i.quantity,
+      addons: (i.addons ?? []).map((a) => ({ addonId: a.addonId, quantity: a.quantity })),
+    })),
+  });
+
+  const handleUpdateItemAddon = (itemKey: string, addon: AddonRecord, delta: number) => {
+    setStockShortages([]);
+    setCart((prev) =>
+      prev.map((item) => {
+        if (item.key !== itemKey) return item;
+        const current = item.addons ?? [];
+        const existing = current.find((a) => a.addonId === addon.id);
+        let nextAddons;
+        if (existing) {
+          nextAddons = current
+            .map((a) => (a.addonId === addon.id ? { ...a, quantity: a.quantity + delta } : a))
+            .filter((a) => a.quantity > 0);
+        } else if (delta > 0) {
+          nextAddons = [
+            ...current,
+            { addonId: addon.id, name: addon.name, unitPrice: addon.sellingPrice, quantity: delta },
+          ];
+        } else {
+          nextAddons = current;
+        }
+        return { ...item, addons: nextAddons };
+      })
+    );
+  };
+
+  const handlePlaceOrder = async (allowOverride = false) => {
     if (cart.length === 0) return;
+    setStockShortages([]);
     try {
       setBusyAction('place');
       const api = getPosApi();
-      const created = await unwrap(
-        api.orders.create({
-          orderType,
-          discount,
-          deliveryCharge,
-          notes,
-          items: cart.map((i) => ({
-            itemType: i.itemType,
-            itemId: i.itemId,
-            quantity: i.quantity,
-          })),
-        })
-      );
+      const created = await unwrap(api.orders.create(buildOrderPayload(allowOverride)));
 
-      // If user enabled Auto-Print in Settings, automatically attempt to print
       if (printerSettings.autoPrintOnOrder) {
         const res = await unwrap(api.printer.printOrder(created.id));
         setActiveSavedOrder(res.order ?? created);
@@ -383,9 +434,13 @@ export function App() {
       notify(
         'success',
         `Order ${created.orderNumber} placed (Unconfirmed)`,
-        'Not counted in Completed Sales until printed.'
+        'Stock reserved. Not counted in Completed Sales until printed.'
       );
     } catch (err) {
+      if (err instanceof ClientStockShortageError) {
+        setStockShortages(err.shortages);
+        setDrawerOpen(true);
+      }
       notify('error', 'Failed to place order', err instanceof Error ? err.message : undefined);
     } finally {
       setBusyAction('none');
@@ -393,6 +448,7 @@ export function App() {
   };
 
   const handlePrintOrder = async () => {
+    setStockShortages([]);
     try {
       setBusyAction('print');
       const api = getPosApi();
@@ -400,19 +456,7 @@ export function App() {
 
       if (!target) {
         if (cart.length === 0) return;
-        target = await unwrap(
-          api.orders.create({
-            orderType,
-            discount,
-            deliveryCharge,
-            notes,
-            items: cart.map((i) => ({
-              itemType: i.itemType,
-              itemId: i.itemId,
-              quantity: i.quantity,
-            })),
-          })
-        );
+        target = await unwrap(api.orders.create(buildOrderPayload(false)));
         setActiveSavedOrder(target);
       }
 
@@ -432,6 +476,10 @@ export function App() {
         notify('warning', res.message, res.confirmationNote);
       }
     } catch (err) {
+      if (err instanceof ClientStockShortageError) {
+        setStockShortages(err.shortages);
+        setDrawerOpen(true);
+      }
       notify('error', 'Print error', err instanceof Error ? err.message : undefined);
     } finally {
       setBusyAction('none');
@@ -462,9 +510,13 @@ export function App() {
   const handleStartNewOrder = () => {
     setActiveSavedOrder(null);
     setCart([]);
+    setCustomerName('');
+    setCustomerPhone('');
+    setDeliveryAddress('');
     setDiscount(0);
     setDeliveryCharge(0);
     setNotes('');
+    setStockShortages([]);
     setOrderType('walk_in');
   };
 
@@ -511,6 +563,7 @@ export function App() {
     home: business.name,
     products: 'Normal Products',
     deals: 'Deals & Combos',
+    inventory: 'Inventory Management',
     whatsapp: 'WhatsApp Orders',
     reports: 'Orders & Reports',
     settings: 'Settings',
@@ -580,7 +633,18 @@ export function App() {
                     : 'Check Printer'}
               </span>
             )}
-            {activeSection === 'whatsapp' && (
+            {activeSection === 'inventory' && (
+            <InventoryView
+              currencySymbol={business.currencySymbol}
+              onAddonsUpdated={async () => {
+                const list = await unwrap(getPosApi().addons.list(false));
+                setAddons(list);
+              }}
+              onNotify={notify}
+            />
+          )}
+
+          {activeSection === 'whatsapp' && (
               <span className="badge-neutral hidden sm:inline-flex">Manual Entry</span>
             )}
           </div>
@@ -714,6 +778,17 @@ export function App() {
             />
           )}
 
+          {activeSection === 'inventory' && (
+            <InventoryView
+              currencySymbol={business.currencySymbol}
+              onAddonsUpdated={async () => {
+                const list = await unwrap(getPosApi().addons.list(false));
+                setAddons(list);
+              }}
+              onNotify={notify}
+            />
+          )}
+
           {activeSection === 'whatsapp' && (
             <WhatsAppView
               products={products}
@@ -794,25 +869,40 @@ export function App() {
           orderType={orderType}
           onOrderTypeChange={setOrderType}
           cart={cart}
+          availableAddons={addons}
+          customerName={customerName}
+          customerPhone={customerPhone}
+          deliveryAddress={deliveryAddress}
+          onCustomerNameChange={setCustomerName}
+          onCustomerPhoneChange={setCustomerPhone}
+          onDeliveryAddressChange={setDeliveryAddress}
           discount={discount}
           deliveryCharge={deliveryCharge}
           notes={notes}
           onDiscountChange={setDiscount}
           onDeliveryChargeChange={setDeliveryCharge}
           onNotesChange={setNotes}
-          onUpdateQty={(key, delta) =>
+          onUpdateQty={(key, delta) => {
+            setStockShortages([]);
             setCart((prev) =>
               prev
                 .map((i) => (i.key === key ? { ...i, quantity: i.quantity + delta } : i))
                 .filter((i) => i.quantity > 0)
-            )
-          }
-          onRemoveItem={(key) => setCart((prev) => prev.filter((i) => i.key !== key))}
+            );
+          }}
+          onUpdateItemAddon={handleUpdateItemAddon}
+          onRemoveItem={(key) => {
+            setStockShortages([]);
+            setCart((prev) => prev.filter((i) => i.key !== key));
+          }}
           onClearCart={handleStartNewOrder}
           activeSavedOrder={activeSavedOrder}
+          stockShortages={stockShortages}
+          allowNegativeOverride={business.allowNegativeStockOverride}
+          onOverridePlaceOrder={() => handlePlaceOrder(true)}
           currencySymbol={business.currencySymbol}
           busyAction={busyAction}
-          onPlaceOrder={handlePlaceOrder}
+          onPlaceOrder={() => handlePlaceOrder(false)}
           onPrintOrder={handlePrintOrder}
           onRetryPrint={handleRetryPrint}
           onStartNewOrder={handleStartNewOrder}

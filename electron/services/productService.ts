@@ -4,6 +4,8 @@ import type { Product, ProductCategory, ProductInput } from '../shared/types';
 function rowToProduct(row: Record<string, unknown>): Product {
   const sellingPrice = roundMoney(Number(row.selling_price));
   const costPrice = roundMoney(Number(row.cost_price));
+  const recipeCost = roundMoney(Number(row.recipe_cost ?? 0));
+  const costMode = row.cost_mode === 'recipe' ? 'recipe' : 'manual';
   const estimatedProfit = roundMoney(sellingPrice - costPrice);
   const marginPercent = sellingPrice > 0 ? roundMoney((estimatedProfit / sellingPrice) * 100) : 0;
 
@@ -14,11 +16,14 @@ function rowToProduct(row: Record<string, unknown>): Product {
     imagePath: String(row.image_path ?? ''),
     sellingPrice,
     costPrice,
+    costMode,
+    recipeCost,
     estimatedProfit,
     marginPercent,
     description: String(row.description ?? ''),
     isAvailable: Number(row.is_available) === 1,
     isArchived: Number(row.is_archived) === 1,
+    recipeCount: Number(row.recipe_count ?? 0),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -66,14 +71,24 @@ export function listProducts(options?: {
 
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
   const rows = db
-    .prepare(`SELECT * FROM products ${where} ORDER BY is_archived ASC, category ASC, name ASC`)
+    .prepare(`
+      SELECT p.*,
+        (SELECT COUNT(*) FROM recipe_ingredients ri WHERE ri.product_id = p.id) as recipe_count
+      FROM products p ${where} ORDER BY p.is_archived ASC, p.category ASC, p.name ASC
+    `)
     .all(...params);
   return rows.map(rowToProduct);
 }
 
 export function getProductById(id: string): Product | null {
   const db = getDb();
-  const row = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+  const row = db
+    .prepare(`
+      SELECT p.*,
+        (SELECT COUNT(*) FROM recipe_ingredients ri WHERE ri.product_id = p.id) as recipe_count
+      FROM products p WHERE p.id = ?
+    `)
+    .get(id);
   return row ? rowToProduct(row) : null;
 }
 
@@ -122,7 +137,7 @@ export function updateProduct(input: ProductInput): Product {
   db.prepare(`
     UPDATE products
     SET name = ?, category = ?, image_path = ?, selling_price = ?, cost_price = ?,
-        description = ?, is_available = ?, updated_at = ?
+        cost_mode = ?, description = ?, is_available = ?, updated_at = ?
     WHERE id = ?
   `).run(
     input.name.trim(),
@@ -130,6 +145,7 @@ export function updateProduct(input: ProductInput): Product {
     input.imagePath?.trim() || existing.imagePath,
     roundMoney(input.sellingPrice),
     roundMoney(input.costPrice),
+    input.costMode ?? existing.costMode,
     input.description?.trim() ?? '',
     input.isAvailable ? 1 : 0,
     nowIso(),

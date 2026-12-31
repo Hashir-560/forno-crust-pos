@@ -33,8 +33,25 @@ export function formatBytes(bytes: number): string {
 
 export function orderTypeLabel(type: OrderType): string {
   if (type === 'whatsapp') return 'WhatsApp';
-  if (type === 'delivery') return 'Home Delivery';
   return 'Walk-in';
+}
+
+export function inventoryStatusMeta(status: string): {
+  label: string;
+  className: string;
+} {
+  switch (status) {
+    case 'deducted':
+      return { label: 'Stock Deducted', className: 'badge-success' };
+    case 'reserved':
+      return { label: 'Stock Reserved', className: 'badge-warning' };
+    case 'released':
+      return { label: 'Reservation Released', className: 'badge-neutral' };
+    case 'reversed':
+      return { label: 'Stock Reversed', className: 'badge-neutral' };
+    default:
+      return { label: 'No Recipe', className: 'badge-neutral' };
+  }
 }
 
 export function printStatusMeta(status: PrintStatus): {
